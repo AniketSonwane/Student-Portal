@@ -231,11 +231,350 @@ function unblockUserInSheet(ss, data) {
   return { success: true, userId: (data && (data.userId || data.user_id)) || "" };
 }
 
+var DEFAULT_PORTAL_SECTIONS_ROWS = [
+  ["notices", "Notices"],
+  ["marks", "Semester Marks"],
+  ["attendance", "Attendance"],
+  ["timetable", "Timetable"],
+  ["exam_dates", "Exam Dates"],
+  ["academic_calendar", "Academic Calendar"],
+  ["events", "Events & Competitions"],
+  ["faculty_directory", "Faculty Directory"],
+  ["seating", "Exam Seating"],
+  ["assignments", "Assignments & Deadlines"],
+  ["semester_data", "Semester Data"],
+  ["study_material", "Study Material"],
+  ["profile", "Profile"],
+  ["settings", "Settings"]
+];
+
+function getPortalSectionsSheet(ss, createIfMissing) {
+  if (!ss) return null;
+  var candidates = ["PortalSections", "portal sections", "Portal Sections", "portalsections"];
+  var found = null;
+  for (var i = 0; i < candidates.length; i++) {
+    found = ss.getSheetByName(candidates[i]);
+    if (found) break;
+  }
+  if (!found) {
+    var allSheets = ss.getSheets();
+    for (var j = 0; j < allSheets.length; j++) {
+      var norm = String(allSheets[j].getName() || "").trim().toLowerCase().replace(/\s+/g, "");
+      if (norm === "portalsections") {
+        found = allSheets[j];
+        break;
+      }
+    }
+  }
+  if (!found) {
+    if (!createIfMissing) return null;
+    found = ss.insertSheet("PortalSections");
+  }
+  ensurePortalSectionsSeeded(found);
+  return found;
+}
+
+function ensurePortalSectionsSeeded(sSheet) {
+  if (!sSheet) return;
+  if (sSheet.getLastRow() === 0) {
+    sSheet.appendRow(["Section Key", "Label", "Enabled", "Updated At", "Updated By"]);
+    try {
+      var hr = sSheet.getRange(1, 1, 1, 5);
+      hr.setFontWeight("bold");
+      hr.setBackground("#EDE9FE");
+      sSheet.setFrozenRows(1);
+    } catch (e) {}
+    var nowStr = new Date().toISOString();
+    for (var i = 0; i < DEFAULT_PORTAL_SECTIONS_ROWS.length; i++) {
+      sSheet.appendRow([
+        DEFAULT_PORTAL_SECTIONS_ROWS[i][0],
+        DEFAULT_PORTAL_SECTIONS_ROWS[i][1],
+        "ENABLED",
+        nowStr,
+        "System Default"
+      ]);
+    }
+    SpreadsheetApp.flush();
+  }
+}
+
+function normalizeSectionStatusCell(rawVal) {
+  if (rawVal === true) return "ENABLED";
+  if (rawVal === false) return "DISABLED";
+  var s = String(rawVal || "").trim().toUpperCase();
+  if (s === "MAINTENANCE" || s === "MAINT" || s === "LOCKED") return "MAINTENANCE";
+  if (s === "DISABLED" || s === "FALSE" || s === "0" || s === "NO" || s === "OFF" || s === "HIDDEN") return "DISABLED";
+  return "ENABLED";
+}
+
+function savePortalSectionsToSheet(ss, sectionsObj, updatedBy) {
+  var sSheet = getPortalSectionsSheet(ss, true);
+  if (!sSheet) {
+    return { success: false, error: "Could not open Admin Spreadsheet" };
+  }
+  var nowStr = new Date().toISOString();
+  var actor = updatedBy || "Administrator";
+  var existingData = sSheet.getDataRange().getValues();
+  var rowIndexByKey = {};
+  for (var i = 1; i < existingData.length; i++) {
+    var k = String(existingData[i][0] || "").trim().toLowerCase();
+    if (k) rowIndexByKey[k] = i + 1;
+  }
+
+  for (var d = 0; d < DEFAULT_PORTAL_SECTIONS_ROWS.length; d++) {
+    var key = DEFAULT_PORTAL_SECTIONS_ROWS[d][0];
+    var label = DEFAULT_PORTAL_SECTIONS_ROWS[d][1];
+    var hasKey = sectionsObj && Object.prototype.hasOwnProperty.call(sectionsObj, key);
+    var valStr = hasKey ? normalizeSectionStatusCell(sectionsObj[key]) : "ENABLED";
+
+    if (rowIndexByKey[key]) {
+      var rowNum = rowIndexByKey[key];
+      sSheet.getRange(rowNum, 2, 1, 4).setValues([[label, valStr, nowStr, actor]]);
+    } else {
+      sSheet.appendRow([key, label, valStr, nowStr, actor]);
+    }
+  }
+
+  SpreadsheetApp.flush();
+  return { success: true, sections: sSheet.getDataRange().getValues() };
+}
+
+// ----------------------------------------------------
+// LIVE PORTAL NOTIFICATIONS TAB (Notifications)
+// ----------------------------------------------------
+var MAX_NOTIFICATIONS_ROWS = 300;
+
+function getNotificationsSheet(ss, createIfMissing) {
+  if (!ss) return null;
+  var candidates = ["Notifications", "notifications", "PortalNotifications"];
+  var found = null;
+  for (var i = 0; i < candidates.length; i++) {
+    found = ss.getSheetByName(candidates[i]);
+    if (found) break;
+  }
+  if (!found) {
+    var allSheets = ss.getSheets();
+    for (var j = 0; j < allSheets.length; j++) {
+      var norm = String(allSheets[j].getName() || "").trim().toLowerCase().replace(/\s+/g, "");
+      if (norm === "notifications" || norm === "portalnotifications") {
+        found = allSheets[j];
+        break;
+      }
+    }
+  }
+  if (!found) {
+    if (!createIfMissing) return null;
+    found = ss.insertSheet("Notifications");
+  }
+  if (found.getLastRow() === 0) {
+    found.appendRow([
+      "ID",
+      "Timestamp",
+      "Type",
+      "Title",
+      "Message",
+      "Section",
+      "Target Semester",
+      "Route",
+      "Created By",
+      "Login Popup"
+    ]);
+    try {
+      var hr = found.getRange(1, 1, 1, 10);
+      hr.setFontWeight("bold");
+      hr.setBackground("#EDE9FE");
+      found.setFrozenRows(1);
+    } catch (e) {}
+  } else {
+    try {
+      var col10Header = String(found.getRange(1, 10).getValue() || "").trim();
+      if (!col10Header) {
+        found.getRange(1, 10).setValue("Login Popup").setFontWeight("bold").setBackground("#EDE9FE");
+      }
+    } catch (e) {}
+  }
+  return found;
+}
+
+function addNotificationToSheet(ss, data) {
+  if (!ss) {
+    return { success: false, error: "Could not open Admin Spreadsheet" };
+  }
+  var lock = LockService.getScriptLock();
+  var hasLock = false;
+  try {
+    hasLock = lock.tryLock(8000);
+    var nSheet = getNotificationsSheet(ss, true);
+    if (!nSheet) {
+      return { success: false, error: "Could not open Notifications tab" };
+    }
+    var id = String((data && data.id) || ("notif-" + Date.now() + "-" + Math.floor(100 + Math.random() * 900)));
+    var timestamp = String((data && data.timestamp) || new Date().toISOString());
+    var type = String((data && data.type) || "CUSTOM").trim().toUpperCase();
+    var title = String((data && data.title) || "Portal Update").trim();
+    var message = String((data && data.message) || "").trim();
+    var section = String((data && data.section) || "Portal").trim();
+    var targetSemester = String((data && data.targetSemester) || "ALL").trim().toUpperCase();
+    var route = String((data && data.route) || "/dashboard").trim();
+    var createdBy = String((data && data.createdBy) || "Administrator").trim();
+    var loginPopup = (data && (data.loginPopup === true || String(data.loginPopup).trim().toLowerCase() === "true")) ? "TRUE" : "FALSE";
+
+    var rowValues = [id, timestamp, type, title, message, section, targetSemester, route, createdBy, loginPopup];
+    if (nSheet.getLastRow() > 1) {
+      nSheet.insertRowBefore(2);
+      nSheet.getRange(2, 1, 1, 10).setValues([rowValues]);
+    } else {
+      nSheet.appendRow(rowValues);
+    }
+
+    // Trim oldest rows beyond MAX_NOTIFICATIONS_ROWS
+    var lastRow = nSheet.getLastRow();
+    if (lastRow > MAX_NOTIFICATIONS_ROWS + 1) {
+      nSheet.deleteRows(MAX_NOTIFICATIONS_ROWS + 2, lastRow - (MAX_NOTIFICATIONS_ROWS + 1));
+    }
+
+    SpreadsheetApp.flush();
+    return {
+      success: true,
+      notification: {
+        id: id,
+        timestamp: timestamp,
+        type: type,
+        title: title,
+        message: message,
+        section: section,
+        targetSemester: targetSemester,
+        route: route,
+        createdBy: createdBy,
+        loginPopup: loginPopup === "TRUE"
+      }
+    };
+  } catch (err) {
+    return { success: false, error: err.toString() };
+  } finally {
+    if (hasLock) {
+      try {
+        lock.releaseLock();
+      } catch (e) {}
+    }
+  }
+}
+
+function deleteNotificationFromSheet(ss, notifId) {
+  if (!ss) {
+    return { success: false, error: "Could not open Admin Spreadsheet" };
+  }
+  var lock = LockService.getScriptLock();
+  var hasLock = false;
+  try {
+    hasLock = lock.tryLock(8000);
+    var nSheet = getNotificationsSheet(ss, false);
+    if (!nSheet) {
+      return { success: true };
+    }
+    var targetId = String(notifId || "").trim();
+    if (!targetId) {
+      return { success: false, error: "Notification ID is required" };
+    }
+    if (targetId === "ALL") {
+      var lr = nSheet.getLastRow();
+      if (lr > 1) {
+        nSheet.deleteRows(2, lr - 1);
+      }
+      SpreadsheetApp.flush();
+      return { success: true };
+    }
+    var rows = nSheet.getDataRange().getValues();
+    for (var i = rows.length - 1; i >= 1; i--) {
+      if (String(rows[i][0] || "").trim() === targetId) {
+        nSheet.deleteRow(i + 1);
+      }
+    }
+    SpreadsheetApp.flush();
+    return { success: true };
+  } catch (err) {
+    return { success: false, error: err.toString() };
+  } finally {
+    if (hasLock) {
+      try {
+        lock.releaseLock();
+      } catch (e) {}
+    }
+  }
+}
+
 function doGet(e) {
   try {
     var action = (e && e.parameter && e.parameter.action) || "";
     var customId = (e && e.parameter && e.parameter.spreadsheetId) || "";
     var ss = getAdminSpreadsheet(customId);
+
+    if (action === "GET_ACTIVITY_LOGS") {
+      var actUsn = (e && e.parameter && e.parameter.usn) || "";
+      var actFolderId = (e && e.parameter && e.parameter.folderId) || "";
+      return jsonResponse(readStudentActivityEvents(actUsn, actFolderId, customId));
+    }
+
+    if (action === "GET_ACTIVITY_SUMMARY") {
+      var sumFolderId = (e && e.parameter && e.parameter.folderId) || "";
+      return jsonResponse(getActivityLogsSummary(sumFolderId, customId));
+    }
+
+    if (action === "GET_ACTIVITY_ANALYTICS") {
+      var anaFolderId = (e && e.parameter && e.parameter.folderId) || "";
+      var anaDays = Number((e && e.parameter && e.parameter.days) || 0) || 0;
+      return jsonResponse(getActivityAnalytics(anaFolderId, customId, anaDays));
+    }
+
+    if (action === "GET_STUDENT_REQUESTS") {
+      var reqSS = getAdminSpreadsheet(customId);
+      var targetUsn = String((e && e.parameter && e.parameter.usn) || "").trim().toUpperCase();
+      var rqSheet = reqSS ? reqSS.getSheetByName("ChangeRequests") : null;
+      var rqRows = rqSheet ? rqSheet.getDataRange().getValues() : [];
+      var filtered = [];
+      for (var ri = 1; ri < rqRows.length; ri++) {
+        var rUsn = String(rqRows[ri][2] || "").trim().toUpperCase();
+        if (!targetUsn || rUsn === targetUsn) {
+          filtered.push({
+            id: String(rqRows[ri][0] || ""),
+            submitted_at: String(rqRows[ri][1] || ""),
+            student_usn: rUsn,
+            student_name: String(rqRows[ri][3] || ""),
+            field_name: String(rqRows[ri][4] || ""),
+            old_value: String(rqRows[ri][5] || ""),
+            new_value: String(rqRows[ri][6] || ""),
+            reason: String(rqRows[ri][7] || ""),
+            status: String(rqRows[ri][8] || "PENDING").toUpperCase(),
+            admin_note: String(rqRows[ri][9] || "")
+          });
+        }
+      }
+      return jsonResponse({ success: true, requests: filtered.reverse() });
+    }
+
+    if (action === "UPDATE_REQUEST" || action === "APPROVE_CHANGE_REQUEST" || action === "REJECT_CHANGE_REQUEST") {
+      var upSS = getAdminSpreadsheet(customId);
+      var upParams = e && e.parameter ? e.parameter : {};
+      return jsonResponse(updateChangeRequestInSheet(upSS, upParams));
+    }
+
+    if (action === "GET_NOTIFICATIONS") {
+      var notifSheet = getNotificationsSheet(ss, true);
+      var notifRows = notifSheet ? notifSheet.getDataRange().getValues() : [];
+      return jsonResponse({ success: true, notifications: notifRows });
+    }
+
+    if (action === "ADD_NOTIFICATION") {
+      var nAddSS = getAdminSpreadsheet(customId);
+      var np = e && e.parameter ? e.parameter : {};
+      return jsonResponse(addNotificationToSheet(nAddSS, np));
+    }
+
+    if (action === "DELETE_NOTIFICATION") {
+      var nDelSS = getAdminSpreadsheet(customId);
+      var dId = (e && e.parameter && e.parameter.id) || "";
+      return jsonResponse(deleteNotificationFromSheet(nDelSS, dId));
+    }
 
     if (action === "SETTINGS") {
       var setSheet = ss ? ss.getSheetByName("Settings") : null;
@@ -256,9 +595,27 @@ function doGet(e) {
       return jsonResponse({ success: false, error: "Settings sheet not found" });
     }
 
+    if (action === "SET_CURRENT_SEMESTER") {
+      var semSS = getAdminSpreadsheet(customId);
+      var semParams = e && e.parameter ? e.parameter : {};
+      return jsonResponse(setCurrentSemesterInSheets(semSS, semParams));
+    }
+
+    if (action === "SET_ATTENDANCE_SCHEME") {
+      var attSS = getAdminSpreadsheet(customId);
+      var attParams = e && e.parameter ? e.parameter : {};
+      return jsonResponse(setAttendanceSchemeInSheets(attSS, attParams));
+    }
+
+    if (action === "SET_SCHEDULE_STATUS") {
+      var schSS = getAdminSpreadsheet(customId);
+      var schParams = e && e.parameter ? e.parameter : {};
+      return jsonResponse(setScheduleStatusInSheets(schSS, schParams));
+    }
+
     if (action === "GET_SEMESTER_FILES" || action === "SEMESTER_FILES") {
       var targetSemester = (e && e.parameter && e.parameter.semester) ? Number(e.parameter.semester) : null;
-      var rootFolderId = (e && e.parameter && e.parameter.folderId) || (targetSemester && SEMESTER_DRIVE_FOLDERS[targetSemester]) || null;
+      var rootFolderId = (e && e.parameter && e.parameter.folderId) || resolveOrCreateSemesterFolder(targetSemester, false, e && e.parameter && e.parameter.rootFolderId);
       var result = getSemesterFilesFromDrive(rootFolderId, targetSemester);
       return jsonResponse({
         success: true,
@@ -266,6 +623,17 @@ function doGet(e) {
         folderName: result.folderName,
         errors: result.errors.length > 0 ? result.errors : undefined
       });
+    }
+
+    if (action === "ENSURE_SEMESTER_FOLDERS") {
+      var ensureRoot = (e && e.parameter && e.parameter.rootFolderId) || "";
+      return jsonResponse(ensureSemesterDataFolders(ensureRoot));
+    }
+
+    if (action === "GET_STUDY_MATERIAL" || action === "STUDY_MATERIAL") {
+      var smSem = (e && e.parameter && e.parameter.semester) ? Number(e.parameter.semester) : 3;
+      var smFolderId = (e && e.parameter && e.parameter.folderId) || "";
+      return jsonResponse(getStudyMaterialTreeFromDrive(smFolderId, smSem));
     }
 
     if (action === "GET_NOTICES" || action === "NOTICES") {
@@ -301,6 +669,24 @@ function doGet(e) {
       var bSheet = getBlockedUsersSheet(bSS, true);
       var bRows = bSheet ? bSheet.getDataRange().getValues() : [];
       return jsonResponse({ success: true, blocked: bRows });
+    }
+
+    if (action === "GET_PORTAL_SECTIONS" || action === "PORTAL_SECTIONS") {
+      var secSS = getAdminSpreadsheet(customId);
+      var secSheet = getPortalSectionsSheet(secSS, true);
+      var secRows = secSheet ? secSheet.getDataRange().getValues() : [];
+      return jsonResponse({ success: true, sections: secRows });
+    }
+
+    if (action === "SET_PORTAL_SECTIONS") {
+      var secSS = getAdminSpreadsheet(customId);
+      var rawSections = (e && e.parameter && e.parameter.sections) || "{}";
+      var parsedSections = {};
+      try {
+        parsedSections = JSON.parse(rawSections);
+      } catch (err) {}
+      var secActor = (e && e.parameter && e.parameter.updatedBy) || "Administrator";
+      return jsonResponse(savePortalSectionsToSheet(secSS, parsedSections, secActor));
     }
 
     // ----------------------------------------------------
@@ -345,17 +731,115 @@ function doGet(e) {
       }
     }
 
+    if (action === "GET_ACADEMIC_CALENDAR") {
+      var acSem = Number((e && e.parameter && e.parameter.semester) || 3) || 3;
+      var acId = (e && e.parameter && e.parameter.spreadsheetId) || customId;
+      return jsonResponse(getAcademicCalendarFromSheet(acId, acSem));
+    }
+
+    if (action === "SAVE_ACADEMIC_CALENDAR") {
+      var acSaveId = (e && e.parameter && e.parameter.spreadsheetId) || customId;
+      var acSaveSem = Number((e && e.parameter && e.parameter.semester) || 3) || 3;
+      var rawEvents = (e && e.parameter && e.parameter.events) || "[]";
+      var parsedEvents = [];
+      try {
+        parsedEvents = JSON.parse(rawEvents);
+      } catch (err) {}
+      return jsonResponse(saveAcademicCalendarToSheet(acSaveId, acSaveSem, parsedEvents));
+    }
+
+    if (action === "GET_EVENTS") {
+      var evId = (e && e.parameter && e.parameter.spreadsheetId) || customId;
+      return jsonResponse(getEventsFromSheet(evId));
+    }
+
+    if (action === "SAVE_EVENTS") {
+      var evSaveId = (e && e.parameter && e.parameter.spreadsheetId) || customId;
+      var rawPortalEvents = (e && e.parameter && e.parameter.events) || "[]";
+      var parsedPortalEvents = [];
+      try {
+        parsedPortalEvents = JSON.parse(rawPortalEvents);
+      } catch (err) {}
+      return jsonResponse(saveEventsToSheet(evSaveId, parsedPortalEvents));
+    }
+
+    if (action === "GET_FACULTY_DIRECTORY") {
+      var facSem = Number((e && e.parameter && e.parameter.semester) || 3) || 3;
+      var facId = (e && e.parameter && e.parameter.spreadsheetId) || customId;
+      return jsonResponse(getFacultyDirectoryFromSheet(facId, facSem));
+    }
+
+    if (action === "SAVE_FACULTY_DIRECTORY") {
+      var facSaveId = (e && e.parameter && e.parameter.spreadsheetId) || customId;
+      var facSaveSem = Number((e && e.parameter && e.parameter.semester) || 3) || 3;
+      var rawFaculty = (e && e.parameter && e.parameter.faculty) || "[]";
+      var parsedFaculty = [];
+      try {
+        parsedFaculty = JSON.parse(rawFaculty);
+      } catch (err) {}
+      return jsonResponse(saveFacultyDirectoryToSheet(facSaveId, facSaveSem, parsedFaculty));
+    }
+
+    if (action === "GET_EXAM_SEATING") {
+      var seatSem = Number((e && e.parameter && e.parameter.semester) || 3) || 3;
+      var seatId = (e && e.parameter && e.parameter.spreadsheetId) || customId;
+      return jsonResponse(getExamSeatingFromSheet(seatId, seatSem));
+    }
+
+    if (action === "SAVE_EXAM_SEATING") {
+      var seatSaveId = (e && e.parameter && e.parameter.spreadsheetId) || customId;
+      var seatSaveSem = Number((e && e.parameter && e.parameter.semester) || 3) || 3;
+      var rawSeating = (e && e.parameter && e.parameter.entries) || "[]";
+      var parsedSeating = [];
+      try {
+        parsedSeating = JSON.parse(rawSeating);
+      } catch (err) {}
+      return jsonResponse(
+        saveExamSeatingToSheet(
+          seatSaveId,
+          seatSaveSem,
+          parsedSeating,
+          (e && e.parameter && e.parameter.mergeMode) || "replace_all"
+        )
+      );
+    }
+
+    if (action === "GET_ASSIGNMENTS") {
+      var asgnSem = Number((e && e.parameter && e.parameter.semester) || 3) || 3;
+      var asgnId = (e && e.parameter && e.parameter.spreadsheetId) || customId;
+      return jsonResponse(getAssignmentsFromSheet(asgnId, asgnSem));
+    }
+
+    if (action === "SAVE_ASSIGNMENTS") {
+      var asgnSaveId = (e && e.parameter && e.parameter.spreadsheetId) || customId;
+      var asgnSaveSem = Number((e && e.parameter && e.parameter.semester) || 3) || 3;
+      var rawAsgn = (e && e.parameter && e.parameter.assignments) || "[]";
+      var parsedAsgn = [];
+      try {
+        parsedAsgn = JSON.parse(rawAsgn);
+      } catch (err) {}
+      return jsonResponse(saveAssignmentsToSheet(asgnSaveId, asgnSaveSem, parsedAsgn));
+    }
+
+    if (action && action !== "GET_ALL") {
+      return jsonResponse({ success: false, error: "Unsupported GET action: " + action });
+    }
+
     var logSheet = ss ? ss.getSheetByName("Logins") : null;
     var reqSheet = ss ? ss.getSheetByName("ChangeRequests") : null;
     var setSheet = ss ? ss.getSheetByName("Settings") : null;
     var nSheet = ss ? ss.getSheetByName("Notices") : null;
-    var blockSheet = getBlockedUsersSheet(ss, true);
+    var blockSheet = getBlockedUsersSheet(ss, false);
+    var sectionsSheet = getPortalSectionsSheet(ss, false);
+    var notifSheet = getNotificationsSheet(ss, false);
 
     var logs = logSheet ? logSheet.getDataRange().getValues() : [];
     var requests = reqSheet ? reqSheet.getDataRange().getValues() : [];
     var settings = setSheet ? setSheet.getDataRange().getValues() : [];
     var notices = nSheet ? nSheet.getDataRange().getValues() : [];
     var blocked = blockSheet ? blockSheet.getDataRange().getValues() : [];
+    var sections = sectionsSheet ? sectionsSheet.getDataRange().getValues() : [];
+    var notifications = notifSheet ? notifSheet.getDataRange().getValues() : [];
 
     return jsonResponse({
       success: true,
@@ -364,7 +848,9 @@ function doGet(e) {
         requests: requests,
         settings: settings,
         notices: notices,
-        blocked: blocked
+        blocked: blocked,
+        sections: sections,
+        notifications: notifications
       }
     });
   } catch (err) {
@@ -378,9 +864,44 @@ function doGet(e) {
 function doPost(e) {
   try {
     var body = JSON.parse(e.postData.contents);
+
+    if (body.action === "ADD_ACTIVITY_LOGS") {
+      return jsonResponse(
+        appendStudentActivityEvents(
+          body.usn,
+          body.events,
+          body.activityFolderId,
+          body.spreadsheetId
+        )
+      );
+    }
+
+    if (
+      body.action === "ENSURE_SEMESTER_FOLDERS" ||
+      body.action === "UPLOAD_SEMESTER_FILES" ||
+      body.action === "UPLOAD_SEMESTER_FILE" ||
+      body.action === "DELETE_SEMESTER_FILE" ||
+      body.action === "FLATTEN_SEMESTER_FILES" ||
+      body.action === "FLATTEN_SEMESTER_FOLDER"
+    ) {
+      return handleSemesterDrivePostAction(body);
+    }
+
     var activeSS = getAdminSpreadsheet(body.spreadsheetId);
     if (!activeSS) {
       return jsonResponse({ success: false, error: "Could not open Admin Spreadsheet" });
+    }
+
+    // ----------------------------------------------------
+    // 0. PORTAL NOTIFICATIONS (Notifications tab)
+    // ----------------------------------------------------
+    if (body.action === "ADD_NOTIFICATION") {
+      var nData = body.notification || body;
+      return jsonResponse(addNotificationToSheet(activeSS, nData));
+    }
+
+    if (body.action === "DELETE_NOTIFICATION") {
+      return jsonResponse(deleteNotificationFromSheet(activeSS, body.id));
     }
     
     // ----------------------------------------------------
@@ -406,26 +927,25 @@ function doPost(e) {
     }
     
     // ----------------------------------------------------
-    // 2. ADD CHANGE REQUEST
+    // 2. ADD CHANGE REQUEST (Single or Batch)
     // ----------------------------------------------------
     if (body.action === "ADD_REQUEST") {
-      var reqSheet = activeSS.getSheetByName("ChangeRequests") || activeSS.insertSheet("ChangeRequests");
-      if (reqSheet.getLastRow() === 0) {
-        reqSheet.appendRow(["ID", "Submitted At", "USN", "Name", "Field", "Old Value", "New Value", "Reason", "Status"]);
-      }
-      var req = body.request;
-      reqSheet.appendRow([
-        req.id,
-        req.submitted_at,
-        req.student_usn,
-        req.student_name,
-        req.field_name,
-        req.old_value,
-        req.new_value,
-        req.reason || "",
-        req.status
-      ]);
-      return jsonResponse({ success: true });
+      return jsonResponse(addChangeRequestsBatchToSheet(activeSS, [body.request]));
+    }
+
+    if (body.action === "ADD_REQUESTS_BATCH") {
+      return jsonResponse(addChangeRequestsBatchToSheet(activeSS, body.requests || []));
+    }
+
+    // ----------------------------------------------------
+    // 2a. APPROVE / REJECT CHANGE REQUEST (+ Update Profile Sheet)
+    // ----------------------------------------------------
+    if (
+      body.action === "UPDATE_REQUEST" ||
+      body.action === "APPROVE_CHANGE_REQUEST" ||
+      body.action === "REJECT_CHANGE_REQUEST"
+    ) {
+      return jsonResponse(updateChangeRequestInSheet(activeSS, body));
     }
 
     // ----------------------------------------------------
@@ -457,6 +977,27 @@ function doPost(e) {
       setSheet.getRange("A2:B2").setValues([["lock_reason", body.lock_reason || ""]]);
       SpreadsheetApp.flush();
       return jsonResponse({ success: true });
+    }
+
+    if (body.action === "SET_CURRENT_SEMESTER") {
+      return jsonResponse(setCurrentSemesterInSheets(activeSS, body));
+    }
+
+    if (body.action === "SET_ATTENDANCE_SCHEME") {
+      return jsonResponse(setAttendanceSchemeInSheets(activeSS, body));
+    }
+
+    if (body.action === "SET_SCHEDULE_STATUS") {
+      return jsonResponse(setScheduleStatusInSheets(activeSS, body));
+    }
+
+    // ----------------------------------------------------
+    // 3b. SET PORTAL SECTIONS VISIBILITY (PortalSections tab)
+    // ----------------------------------------------------
+    if (body.action === "SET_PORTAL_SECTIONS") {
+      return jsonResponse(
+        savePortalSectionsToSheet(activeSS, body.sections || {}, body.updatedBy || "Administrator")
+      );
     }
     
     // ----------------------------------------------------
@@ -517,6 +1058,71 @@ function doPost(e) {
         updatedSemester: targetSem,
         totalRows: finalRows.length
       });
+    }
+
+    // ----------------------------------------------------
+    // 4b. SAVE ACADEMIC CALENDAR (1 dedicated tab per semester: Sem-1 .. Sem-8)
+    // ----------------------------------------------------
+    if (body.action === "SAVE_ACADEMIC_CALENDAR") {
+      return jsonResponse(
+        saveAcademicCalendarToSheet(
+          body.spreadsheetId,
+          Number(body.semester) || 3,
+          body.events || []
+        )
+      );
+    }
+
+    // ----------------------------------------------------
+    // 4c. SAVE EVENTS & COMPETITIONS
+    // ----------------------------------------------------
+    if (body.action === "SAVE_EVENTS") {
+      return jsonResponse(
+        saveEventsToSheet(
+          body.spreadsheetId,
+          body.events || []
+        )
+      );
+    }
+
+    // ----------------------------------------------------
+    // 4d. SAVE FACULTY DIRECTORY (1 dedicated tab per semester: Sem-1 .. Sem-8)
+    // ----------------------------------------------------
+    if (body.action === "SAVE_FACULTY_DIRECTORY") {
+      return jsonResponse(
+        saveFacultyDirectoryToSheet(
+          body.spreadsheetId,
+          Number(body.semester) || 3,
+          body.faculty || []
+        )
+      );
+    }
+
+    // ----------------------------------------------------
+    // 4e. SAVE EXAM SEATING (1 dedicated tab per semester: Sem-1 .. Sem-8)
+    // ----------------------------------------------------
+    if (body.action === "SAVE_EXAM_SEATING") {
+      return jsonResponse(
+        saveExamSeatingToSheet(
+          body.spreadsheetId,
+          Number(body.semester) || 3,
+          body.entries || [],
+          body.mergeMode || "replace_all"
+        )
+      );
+    }
+
+    // ----------------------------------------------------
+    // 4f. SAVE ASSIGNMENTS & DEADLINES (1 dedicated tab per semester: Sem-1 .. Sem-8)
+    // ----------------------------------------------------
+    if (body.action === "SAVE_ASSIGNMENTS") {
+      return jsonResponse(
+        saveAssignmentsToSheet(
+          body.spreadsheetId,
+          Number(body.semester) || 3,
+          body.assignments || []
+        )
+      );
     }
     
     // ----------------------------------------------------
@@ -1054,132 +1660,131 @@ function formatDateToIST(val) {
       return jsonResponse(unblockUserInSheet(activeSS, body));
     }
 
-    // ----------------------------------------------------
-    // 11. UPLOAD SEMESTER DATA FILE(S) TO GOOGLE DRIVE
-    // ----------------------------------------------------
-    if (body.action === "UPLOAD_SEMESTER_FILES" || body.action === "UPLOAD_SEMESTER_FILE") {
-      var targetSem = Number(body.semester) || 3;
-      var targetFolderId = body.folderId || (SEMESTER_DRIVE_FOLDERS && SEMESTER_DRIVE_FOLDERS[targetSem]) || null;
-      if (!targetFolderId) {
-        return jsonResponse({ success: false, error: "No target folder ID found for Semester " + targetSem });
-      }
-
-      var targetFolder = null;
-      try {
-        targetFolder = DriveApp.getFolderById(targetFolderId);
-      } catch (fErr) {
-        return jsonResponse({ success: false, error: "Could not open Google Drive folder: " + fErr.toString() });
-      }
-
-      // Files ALWAYS go directly into the root semester folder (NO subject subfolders)
-      var uploadFolder = targetFolder;
-
-      // Auto-flatten: If any files were previously placed in subfolders (e.g. 'DSA'), move them up to the root folder & trash the empty subfolders
-      try {
-        var existingSubs = targetFolder.getFolders();
-        while (existingSubs.hasNext()) {
-          var sub = existingSubs.next();
-          var subFiles = sub.getFiles();
-          while (subFiles.hasNext()) {
-            var sf = subFiles.next();
-            targetFolder.addFile(sf);
-            sub.removeFile(sf);
-          }
-          sub.setTrashed(true);
-        }
-      } catch (cleanErr) {
-        Logger.log("Auto-flatten note: " + cleanErr);
-      }
-
-      var uploadedFiles = [];
-      var inputFiles = [];
-      if (Array.isArray(body.files) && body.files.length > 0) {
-        inputFiles = body.files;
-      } else if (body.file && body.file.base64 && body.file.name) {
-        inputFiles = [body.file];
-      }
-
-      for (var ufi = 0; ufi < inputFiles.length; ufi++) {
-        var ufItem = inputFiles[ufi];
-        if (!ufItem || !ufItem.base64 || !ufItem.name) continue;
-        try {
-          var cleanBase64 = String(ufItem.base64).replace(/^data:[^;]+;base64,/, "");
-          var fileBlob = Utilities.newBlob(
-            Utilities.base64Decode(cleanBase64),
-            ufItem.type || "application/octet-stream",
-            ufItem.name
-          );
-          var newFile = uploadFolder.createFile(fileBlob);
-          try {
-            newFile.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-          } catch (nfErr) {}
-
-          var formatted = formatDriveFile(newFile, targetSem, uploadFolder.getName());
-          uploadedFiles.push(formatted);
-        } catch (uErr) {
-          Logger.log("Error uploading semester file #" + ufi + ": " + uErr);
-        }
-      }
-
-      return jsonResponse({
-        success: true,
-        files: uploadedFiles,
-        folderName: uploadFolder.getName(),
-        folderUrl: uploadFolder.getUrl(),
-        count: uploadedFiles.length
-      });
-    }
-
-    // ----------------------------------------------------
-    // 12. DELETE SEMESTER DATA FILE FROM GOOGLE DRIVE
-    // ----------------------------------------------------
-    if (body.action === "DELETE_SEMESTER_FILE") {
-      var fileId = body.fileId;
-      if (!fileId) {
-        return jsonResponse({ success: false, error: "Missing fileId parameter" });
-      }
-      try {
-        var fileToTrash = DriveApp.getFileById(fileId);
-        fileToTrash.setTrashed(true);
-        return jsonResponse({ success: true, fileId: fileId, message: "File trashed successfully" });
-      } catch (trErr) {
-        return jsonResponse({ success: false, error: "Failed to trash file: " + trErr.toString() });
-      }
-    }
-
-    // ----------------------------------------------------
-    // 13. FLATTEN SEMESTER FOLDERS (Moves files out of any subfolders directly into root)
-    // ----------------------------------------------------
-    if (body.action === "FLATTEN_SEMESTER_FILES" || body.action === "FLATTEN_SEMESTER_FOLDER") {
-      var flatSem = Number(body.semester) || 3;
-      var fFolderId = body.folderId || (SEMESTER_DRIVE_FOLDERS && SEMESTER_DRIVE_FOLDERS[flatSem]) || null;
-      var movedCount = 0;
-      if (fFolderId) {
-        try {
-          var semRoot = DriveApp.getFolderById(fFolderId);
-          var subFolders = semRoot.getFolders();
-          while (subFolders.hasNext()) {
-            var subF = subFolders.next();
-            var sfList = subF.getFiles();
-            while (sfList.hasNext()) {
-              var oneFile = sfList.next();
-              semRoot.addFile(oneFile);
-              subF.removeFile(oneFile);
-              movedCount++;
-            }
-            subF.setTrashed(true);
-          }
-        } catch (fErr) {
-          return jsonResponse({ success: false, error: fErr.toString() });
-        }
-      }
-      return jsonResponse({ success: true, movedCount: movedCount });
-    }
-    
     return jsonResponse({ success: true, message: "Action processed" });
   } catch (err) {
     return jsonResponse({ success: false, error: err.toString() });
   }
+}
+
+function handleSemesterDrivePostAction(body) {
+  if (body.action === "ENSURE_SEMESTER_FOLDERS") {
+    return jsonResponse(ensureSemesterDataFolders(body.rootFolderId || ""));
+  }
+
+  if (body.action === "UPLOAD_SEMESTER_FILES" || body.action === "UPLOAD_SEMESTER_FILE") {
+    var targetSem = Number(body.semester) || 3;
+    var targetFolderId = body.folderId || resolveOrCreateSemesterFolder(targetSem, true, body.rootFolderId || "");
+    if (!targetFolderId) {
+      return jsonResponse({ success: false, error: "No target folder ID found for Semester " + targetSem });
+    }
+
+    var targetFolder = null;
+    try {
+      targetFolder = DriveApp.getFolderById(targetFolderId);
+    } catch (fErr) {
+      return jsonResponse({ success: false, error: "Could not open Google Drive folder: " + fErr.toString() });
+    }
+
+    // Files ALWAYS go directly into the root semester folder (NO subject subfolders)
+    var uploadFolder = targetFolder;
+
+    // Auto-flatten: If any files were previously placed in subfolders (e.g. 'DSA'), move them up to the root folder & trash the empty subfolders
+    try {
+      var existingSubs = targetFolder.getFolders();
+      while (existingSubs.hasNext()) {
+        var sub = existingSubs.next();
+        var subFiles = sub.getFiles();
+        while (subFiles.hasNext()) {
+          var sf = subFiles.next();
+          targetFolder.addFile(sf);
+          sub.removeFile(sf);
+        }
+        sub.setTrashed(true);
+      }
+    } catch (cleanErr) {
+      Logger.log("Auto-flatten note: " + cleanErr);
+    }
+
+    var uploadedFiles = [];
+    var inputFiles = [];
+    if (Array.isArray(body.files) && body.files.length > 0) {
+      inputFiles = body.files;
+    } else if (body.file && body.file.base64 && body.file.name) {
+      inputFiles = [body.file];
+    }
+
+    for (var ufi = 0; ufi < inputFiles.length; ufi++) {
+      var ufItem = inputFiles[ufi];
+      if (!ufItem || !ufItem.base64 || !ufItem.name) continue;
+      try {
+        var cleanBase64 = String(ufItem.base64).replace(/^data:[^;]+;base64,/, "");
+        var fileBlob = Utilities.newBlob(
+          Utilities.base64Decode(cleanBase64),
+          ufItem.type || "application/octet-stream",
+          ufItem.name
+        );
+        var newFile = uploadFolder.createFile(fileBlob);
+        try {
+          newFile.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+        } catch (nfErr) {}
+
+        var formatted = formatDriveFile(newFile, targetSem, uploadFolder.getName());
+        uploadedFiles.push(formatted);
+      } catch (uErr) {
+        Logger.log("Error uploading semester file #" + ufi + ": " + uErr);
+      }
+    }
+
+    return jsonResponse({
+      success: true,
+      files: uploadedFiles,
+      folderName: uploadFolder.getName(),
+      folderUrl: uploadFolder.getUrl(),
+      count: uploadedFiles.length
+    });
+  }
+
+  if (body.action === "DELETE_SEMESTER_FILE") {
+    var fileId = body.fileId;
+    if (!fileId) {
+      return jsonResponse({ success: false, error: "Missing fileId parameter" });
+    }
+    try {
+      var fileToTrash = DriveApp.getFileById(fileId);
+      fileToTrash.setTrashed(true);
+      return jsonResponse({ success: true, fileId: fileId, message: "File trashed successfully" });
+    } catch (trErr) {
+      return jsonResponse({ success: false, error: "Failed to trash file: " + trErr.toString() });
+    }
+  }
+
+  if (body.action === "FLATTEN_SEMESTER_FILES" || body.action === "FLATTEN_SEMESTER_FOLDER") {
+    var flatSem = Number(body.semester) || 3;
+    var fFolderId = body.folderId || resolveOrCreateSemesterFolder(flatSem, false, body.rootFolderId || "");
+    var movedCount = 0;
+    if (fFolderId) {
+      try {
+        var semRoot = DriveApp.getFolderById(fFolderId);
+        var subFolders = semRoot.getFolders();
+        while (subFolders.hasNext()) {
+          var subF = subFolders.next();
+          var sfList = subF.getFiles();
+          while (sfList.hasNext()) {
+            var oneFile = sfList.next();
+            semRoot.addFile(oneFile);
+            subF.removeFile(oneFile);
+            movedCount++;
+          }
+          subF.setTrashed(true);
+        }
+      } catch (fErr) {
+        return jsonResponse({ success: false, error: fErr.toString() });
+      }
+    }
+    return jsonResponse({ success: true, movedCount: movedCount });
+  }
+
+  return jsonResponse({ success: false, error: "Unknown Drive action" });
 }
 
 function jsonResponse(obj) {
@@ -1194,8 +1799,88 @@ function getSemesterDriveFolderConfig() {
   return {
     1: getScriptProperty("SEMESTER_1_DRIVE_FOLDER_ID", ""),
     2: getScriptProperty("SEMESTER_2_DRIVE_FOLDER_ID", ""),
-    3: getScriptProperty("SEMESTER_3_DRIVE_FOLDER_ID", "")
+    3: getScriptProperty("SEMESTER_3_DRIVE_FOLDER_ID", ""),
+    4: getScriptProperty("SEMESTER_4_DRIVE_FOLDER_ID", "1SgLbfQyxEOorIKCiHq_9q1jwxb4elZlT"),
+    5: getScriptProperty("SEMESTER_5_DRIVE_FOLDER_ID", ""),
+    6: getScriptProperty("SEMESTER_6_DRIVE_FOLDER_ID", ""),
+    7: getScriptProperty("SEMESTER_7_DRIVE_FOLDER_ID", ""),
+    8: getScriptProperty("SEMESTER_8_DRIVE_FOLDER_ID", "")
   };
+}
+
+function getSemesterDataRootFolderId(customRootId) {
+  return (customRootId && String(customRootId).trim()) ||
+    getScriptProperty("SEMESTER_DATA_ROOT_FOLDER_ID", "1TpDvYL3tJRy7B8CTiUVpZ3X2Tny1B7SE");
+}
+
+function resolveOrCreateSemesterFolder(sem, createIfMissing, customRootId) {
+  var semNum = Math.min(8, Math.max(1, parseInt(String(sem || 3), 10) || 3));
+  var cfg = getSemesterDriveFolderConfig();
+  if (cfg[semNum] && String(cfg[semNum]).length > 10) {
+    return cfg[semNum];
+  }
+  var rootId = getSemesterDataRootFolderId(customRootId);
+  if (!rootId) return "";
+  try {
+    var rootFolder = DriveApp.getFolderById(rootId);
+    var subs = rootFolder.getFolders();
+    var targetPattern = new RegExp("(?:sem|semester)[\\s\\-_]*" + semNum + "\\b", "i");
+    while (subs.hasNext()) {
+      var sf = subs.next();
+      if (targetPattern.test(String(sf.getName() || ""))) {
+        var foundId = sf.getId();
+        try { PropertiesService.getScriptProperties().setProperty("SEMESTER_" + semNum + "_DRIVE_FOLDER_ID", foundId); } catch (e) {}
+        return foundId;
+      }
+    }
+    if (!createIfMissing) return "";
+    var created = rootFolder.createFolder("SBJIT-SP-SD-SEM" + semNum);
+    try { created.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (sErr) {}
+    var createdId = created.getId();
+    try { PropertiesService.getScriptProperties().setProperty("SEMESTER_" + semNum + "_DRIVE_FOLDER_ID", createdId); } catch (e) {}
+    return createdId;
+  } catch (err) {
+    Logger.log("resolveOrCreateSemesterFolder failed: " + err);
+    return "";
+  }
+}
+
+/**
+ * Run directly in Apps Script (`ensureSemesterDataFolders`) or via Web App
+ * to create missing SBJIT-SP-SD-SEM1..8 folders inside SBJIT-SP-Semester_Data.
+ */
+function ensureSemesterDataFolders(customRootId) {
+  var rootId = getSemesterDataRootFolderId(customRootId);
+  if (!rootId) {
+    return { success: false, error: "SEMESTER_DATA_ROOT_FOLDER_ID is not configured." };
+  }
+  try {
+    var rootFolder = DriveApp.getFolderById(rootId);
+    var existingBySem = {};
+    var subs = rootFolder.getFolders();
+    while (subs.hasNext()) {
+      var sf = subs.next();
+      var m = String(sf.getName() || "").match(/(?:sem|semester)[\s\-_]*([1-8])\b/i);
+      if (m) {
+        existingBySem[parseInt(m[1], 10)] = sf.getId();
+      }
+    }
+    var createdNames = [];
+    for (var s = 1; s <= 8; s++) {
+      if (!existingBySem[s]) {
+        var newName = "SBJIT-SP-SD-SEM" + s;
+        var nf = rootFolder.createFolder(newName);
+        try { nf.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (sErr) {}
+        existingBySem[s] = nf.getId();
+        createdNames.push(newName);
+      }
+      try { PropertiesService.getScriptProperties().setProperty("SEMESTER_" + s + "_DRIVE_FOLDER_ID", existingBySem[s]); } catch (e) {}
+    }
+    Logger.log("Semester Data Folders ready: " + JSON.stringify(existingBySem));
+    return { success: true, folders: existingBySem, created: createdNames };
+  } catch (err) {
+    return { success: false, error: err.toString() };
+  }
 }
 
 function getSemesterFilesFromDrive(targetFolderId, requestedSem) {
@@ -1394,5 +2079,3869 @@ function getNoticesRootFolder(customFolderId) {
   } catch (err) {
     Logger.log("getNoticesRootFolder default failed: " + err);
     return DriveApp.getRootFolder();
+  }
+}
+
+// ----------------------------------------------------
+// STUDENT ACTIVITY LOGS (PER-STUDENT JSONL IN DRIVE)
+// ----------------------------------------------------
+var MAX_ACTIVITY_EVENTS_PER_STUDENT = 5000;
+var ACTIVITY_ARCHIVE_HYSTERESIS = 500;
+var MAX_ARCHIVE_LINES_PER_FILE = 25000;
+
+function sanitizeUsnFileKey(usn) {
+  var clean = String(usn || "").trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "");
+  return clean || "";
+}
+
+var DEFAULT_ACTIVITY_LOGS_FOLDER_ID = "1aw1mQm3Jc3lv7rrwbN_B7V5t6JCM84fr";
+
+function getActivityLogsFolder(customFolderId, customSheetId) {
+  var folderId = "";
+  if (customFolderId && String(customFolderId).trim().length > 10) {
+    folderId = String(customFolderId).trim();
+  } else {
+    folderId = getScriptProperty("ACTIVITY_LOGS_FOLDER_ID", DEFAULT_ACTIVITY_LOGS_FOLDER_ID);
+  }
+  if (folderId && folderId.length > 10) {
+    try {
+      return DriveApp.getFolderById(folderId);
+    } catch (e) {
+      Logger.log("getActivityLogsFolder ID failed: " + e);
+    }
+  }
+
+  var parentFolder = DriveApp.getRootFolder();
+  try {
+    var ss = getAdminSpreadsheet(customSheetId);
+    if (ss) {
+      var ssFile = DriveApp.getFileById(ss.getId());
+      var parents = ssFile.getParents();
+      if (parents.hasNext()) {
+        parentFolder = parents.next();
+      }
+    }
+  } catch (err) {}
+
+  try {
+    var existing = parentFolder.getFoldersByName("Student Activity Logs");
+    if (existing.hasNext()) {
+      return existing.next();
+    }
+    return parentFolder.createFolder("Student Activity Logs");
+  } catch (err2) {
+    Logger.log("getActivityLogsFolder create failed: " + err2);
+    return parentFolder;
+  }
+}
+
+function findStudentActivityFile(folder, usnKey) {
+  var fileName = usnKey + ".jsonl";
+  var files = folder.getFilesByName(fileName);
+  if (files.hasNext()) {
+    return files.next();
+  }
+  return null;
+}
+
+function appendOverflowToArchive(parentFolder, usnKey, overflowLines) {
+  if (!parentFolder || !overflowLines || overflowLines.length === 0) return;
+  try {
+    var subFolders = parentFolder.getFoldersByName("Archive");
+    var archiveFolder = subFolders.hasNext() ? subFolders.next() : parentFolder.createFolder("Archive");
+    var baseName = usnKey + ".jsonl";
+    var archiveFile = null;
+    var iter = archiveFolder.getFilesByName(baseName);
+    if (iter.hasNext()) {
+      archiveFile = iter.next();
+    }
+
+    var combined = [];
+    if (archiveFile) {
+      var prevRaw = "";
+      try {
+        prevRaw = archiveFile.getBlob().getDataAsString("UTF-8") || "";
+      } catch (e) {}
+      if (prevRaw) {
+        var prevSplit = prevRaw.split(/\r?\n/);
+        for (var i = 0; i < prevSplit.length; i++) {
+          var t = String(prevSplit[i] || "").trim();
+          if (t) combined.push(t);
+        }
+      }
+    }
+
+    combined = combined.concat(overflowLines);
+    // Keep Archive well under DriveApp's 10 MB setContent limit by rotating if ever huge
+    if (combined.length > MAX_ARCHIVE_LINES_PER_FILE) {
+      var rotatedName = usnKey + "-" + Utilities.formatDate(new Date(), "UTC", "yyyyMMddHHmmss") + ".jsonl";
+      archiveFolder.createFile(rotatedName, combined.join("\n"), MimeType.PLAIN_TEXT);
+      if (archiveFile) archiveFile.setTrashed(true);
+      return;
+    }
+
+    var text = combined.join("\n");
+    if (archiveFile) {
+      archiveFile.setContent(text);
+    } else {
+      archiveFolder.createFile(baseName, text, MimeType.PLAIN_TEXT);
+    }
+  } catch (archErr) {
+    Logger.log("appendOverflowToArchive note: " + archErr);
+  }
+}
+
+function appendStudentActivityEvents(usn, incomingEvents, customFolderId, customSheetId) {
+  var usnKey = sanitizeUsnFileKey(usn);
+  if (!usnKey) {
+    return { success: false, error: "Valid USN is required" };
+  }
+  if (!Array.isArray(incomingEvents) || incomingEvents.length === 0) {
+    return { success: true, appended: 0, totalCount: 0 };
+  }
+
+  var lock = LockService.getScriptLock();
+  var hasLock = false;
+  try {
+    hasLock = lock.tryLock(12000);
+    if (!hasLock) {
+      return { success: false, retryable: true, error: "Activity log writer busy, please retry" };
+    }
+    var folder = getActivityLogsFolder(customFolderId, customSheetId);
+    var file = findStudentActivityFile(folder, usnKey);
+
+    var existingLines = [];
+    var seenIds = {};
+    if (file) {
+      var raw = "";
+      try {
+        raw = file.getBlob().getDataAsString("UTF-8") || "";
+      } catch (readErr) {
+        raw = "";
+      }
+      if (raw) {
+        var splitLines = raw.split(/\r?\n/);
+        for (var i = 0; i < splitLines.length; i++) {
+          var trimmed = String(splitLines[i] || "").trim();
+          if (!trimmed) continue;
+          existingLines.push(trimmed);
+        }
+        // Index tail IDs to prevent duplicate retries cleanly without parsing old lines
+        var startIdx = Math.max(0, existingLines.length - 400);
+        for (var k = startIdx; k < existingLines.length; k++) {
+          var m = existingLines[k].match(/"id"\s*:\s*"([^"]+)"/);
+          if (m && m[1]) seenIds[m[1]] = true;
+        }
+      }
+    }
+
+    var cappedIncoming = incomingEvents.slice(0, 200);
+    var appendedCount = 0;
+    for (var j = 0; j < cappedIncoming.length; j++) {
+      var ev = cappedIncoming[j];
+      if (!ev || typeof ev !== "object") continue;
+      var evId = String(ev.id || ("act-" + Date.now() + "-" + j));
+      if (seenIds[evId]) continue;
+      seenIds[evId] = true;
+      var compact = {
+        id: evId,
+        sessionId: String(ev.sessionId || ""),
+        timestamp: String(ev.timestamp || new Date().toISOString()),
+        usn: usnKey,
+        studentName: String(ev.studentName || ""),
+        email: String(ev.email || ""),
+        type: String(ev.type || "PAGE_OPEN"),
+        section: String(ev.section || "Portal"),
+        detail: String(ev.detail || "").slice(0, 300),
+        device: String(ev.device || "")
+      };
+      existingLines.push(JSON.stringify(compact));
+      appendedCount++;
+    }
+
+    if (appendedCount === 0) {
+      return { success: true, usn: usnKey, appended: 0, totalCount: existingLines.length };
+    }
+
+    if (existingLines.length > MAX_ACTIVITY_EVENTS_PER_STUDENT + ACTIVITY_ARCHIVE_HYSTERESIS) {
+      var cutIndex = existingLines.length - MAX_ACTIVITY_EVENTS_PER_STUDENT;
+      var overflow = existingLines.slice(0, cutIndex);
+      existingLines = existingLines.slice(cutIndex);
+      appendOverflowToArchive(folder, usnKey, overflow);
+    }
+
+    var serialized = existingLines.join("\n");
+    if (file) {
+      file.setContent(serialized);
+    } else {
+      folder.createFile(usnKey + ".jsonl", serialized, MimeType.PLAIN_TEXT);
+    }
+
+    return {
+      success: true,
+      usn: usnKey,
+      appended: appendedCount,
+      totalCount: existingLines.length
+    };
+  } catch (err) {
+    return { success: false, error: err.toString() };
+  } finally {
+    if (hasLock) {
+      try {
+        lock.releaseLock();
+      } catch (e) {}
+    }
+  }
+}
+
+function readStudentActivityEvents(usn, customFolderId, customSheetId) {
+  var usnKey = sanitizeUsnFileKey(usn);
+  if (!usnKey) {
+    return { success: false, error: "Valid USN is required", events: [] };
+  }
+  try {
+    var folder = getActivityLogsFolder(customFolderId, customSheetId);
+    var file = findStudentActivityFile(folder, usnKey);
+    if (!file) {
+      return {
+        success: true,
+        usn: usnKey,
+        events: [],
+        totalCount: 0,
+        lastUpdated: null
+      };
+    }
+
+    var raw = file.getBlob().getDataAsString("UTF-8") || "";
+    var lines = raw.split(/\r?\n/);
+    var events = [];
+    for (var i = lines.length - 1; i >= 0; i--) {
+      var line = String(lines[i] || "").trim();
+      if (!line) continue;
+      try {
+        events.push(JSON.parse(line));
+      } catch (parseErr) {}
+    }
+
+    return {
+      success: true,
+      usn: usnKey,
+      events: events,
+      totalCount: events.length,
+      lastUpdated: file.getLastUpdated().toISOString(),
+      fileSizeBytes: file.getSize()
+    };
+  } catch (err) {
+    return { success: false, error: err.toString(), events: [] };
+  }
+}
+
+function getActivityLogsSummary(customFolderId, customSheetId) {
+  try {
+    var folder = getActivityLogsFolder(customFolderId, customSheetId);
+    var files = folder.getFiles();
+    var summary = [];
+    while (files.hasNext()) {
+      var f = files.next();
+      var name = f.getName();
+      if (name.slice(-6).toLowerCase() === ".jsonl") {
+        summary.push({
+          usn: name.slice(0, -6),
+          lastUpdated: f.getLastUpdated().toISOString(),
+          sizeBytes: f.getSize()
+        });
+      }
+    }
+    return { success: true, files: summary };
+  } catch (err) {
+    return { success: false, error: err.toString(), files: [] };
+  }
+}
+
+function getActivityAnalytics(customFolderId, customSheetId, daysWindow) {
+  try {
+    var folder = getActivityLogsFolder(customFolderId, customSheetId);
+    var files = folder.getFiles();
+    var cutoffMs = daysWindow > 0 ? Date.now() - daysWindow * 24 * 60 * 60 * 1000 : 0;
+
+    var totalEvents = 0;
+    var pageOpens = 0;
+    var downloads = 0;
+    var searches = 0;
+    var itemOpens = 0;
+
+    var sectionMap = {};
+    var downloadMap = {};
+    var searchMap = {};
+    var deviceMap = {};
+    var studentMap = {};
+
+    while (files.hasNext()) {
+      var f = files.next();
+      var name = f.getName();
+      if (name.slice(-6).toLowerCase() !== ".jsonl") continue;
+      if (name.indexOf("_archive") !== -1) continue;
+
+      var usnFromFile = name.slice(0, -6).toUpperCase();
+      var raw = "";
+      try {
+        raw = f.getBlob().getDataAsString("UTF-8") || "";
+      } catch (readErr) {
+        raw = "";
+      }
+      if (!raw) continue;
+
+      var lines = raw.split(/\r?\n/);
+      for (var i = 0; i < lines.length; i++) {
+        var line = String(lines[i] || "").trim();
+        if (!line) continue;
+        var ev;
+        try {
+          ev = JSON.parse(line);
+        } catch (pErr) {
+          continue;
+        }
+        if (!ev || typeof ev !== "object") continue;
+
+        var tsMs = ev.timestamp ? new Date(ev.timestamp).getTime() : 0;
+        if (cutoffMs && tsMs && tsMs < cutoffMs) continue;
+
+        var usn = String(ev.usn || usnFromFile).trim().toUpperCase();
+        var type = String(ev.type || "PAGE_OPEN").trim().toUpperCase();
+        var section = String(ev.section || "Portal").trim() || "Portal";
+        var detail = String(ev.detail || "").trim();
+        var device = String(ev.device || "Unknown").trim() || "Unknown";
+
+        totalEvents++;
+
+        if (!studentMap[usn]) {
+          studentMap[usn] = {
+            usn: usn,
+            name: String(ev.studentName || ""),
+            count: 0,
+            lastAt: ev.timestamp || ""
+          };
+        }
+        studentMap[usn].count++;
+        if (ev.studentName && !studentMap[usn].name) {
+          studentMap[usn].name = String(ev.studentName);
+        }
+        if (ev.timestamp && String(ev.timestamp) > String(studentMap[usn].lastAt || "")) {
+          studentMap[usn].lastAt = String(ev.timestamp);
+        }
+
+        deviceMap[device] = (deviceMap[device] || 0) + 1;
+
+        if (!sectionMap[section]) {
+          sectionMap[section] = { name: section, total: 0, pageOpens: 0, users: {} };
+        }
+        sectionMap[section].total++;
+        sectionMap[section].users[usn] = true;
+
+        if (type === "PAGE_OPEN") {
+          pageOpens++;
+          sectionMap[section].pageOpens++;
+        } else if (type === "DOWNLOAD") {
+          downloads++;
+          var dlName = detail.replace(/^Downloaded:\s*/i, "").trim() || section;
+          var dlKey = dlName + "||" + section;
+          if (!downloadMap[dlKey]) {
+            downloadMap[dlKey] = { label: dlName, section: section, count: 0, users: {} };
+          }
+          downloadMap[dlKey].count++;
+          downloadMap[dlKey].users[usn] = true;
+        } else if (type === "SEARCH") {
+          searches++;
+          var qClean = detail.replace(/^Searched:\s*/i, "").replace(/^"(.*)"$/, "$1").trim();
+          if (qClean) {
+            var qKey = qClean.toLowerCase() + "||" + section;
+            if (!searchMap[qKey]) {
+              searchMap[qKey] = { query: qClean, section: section, count: 0, users: {} };
+            }
+            searchMap[qKey].count++;
+            searchMap[qKey].users[usn] = true;
+          }
+        } else if (type === "ITEM_OPEN") {
+          itemOpens++;
+        }
+      }
+    }
+
+    var topSections = Object.keys(sectionMap).map(function (k) {
+      var s = sectionMap[k];
+      return {
+        section: s.name,
+        totalEvents: s.total,
+        pageOpens: s.pageOpens,
+        uniqueStudents: Object.keys(s.users).length
+      };
+    }).sort(function (a, b) { return b.totalEvents - a.totalEvents; });
+
+    var topDownloads = Object.keys(downloadMap).map(function (k) {
+      var d = downloadMap[k];
+      return {
+        item: d.label,
+        section: d.section,
+        count: d.count,
+        uniqueStudents: Object.keys(d.users).length
+      };
+    }).sort(function (a, b) { return b.count - a.count; }).slice(0, 30);
+
+    var topSearches = Object.keys(searchMap).map(function (k) {
+      var q = searchMap[k];
+      return {
+        query: q.query,
+        section: q.section,
+        count: q.count,
+        uniqueStudents: Object.keys(q.users).length
+      };
+    }).sort(function (a, b) { return b.count - a.count; }).slice(0, 30);
+
+    var topStudents = Object.keys(studentMap).map(function (k) {
+      return studentMap[k];
+    }).sort(function (a, b) { return b.count - a.count; }).slice(0, 25);
+
+    var devices = Object.keys(deviceMap).map(function (k) {
+      return { device: k, count: deviceMap[k] };
+    }).sort(function (a, b) { return b.count - a.count; });
+
+    return {
+      success: true,
+      daysWindow: daysWindow || 0,
+      summary: {
+        totalEvents: totalEvents,
+        activeStudents: Object.keys(studentMap).length,
+        pageOpens: pageOpens,
+        downloads: downloads,
+        searches: searches,
+        itemOpens: itemOpens
+      },
+      topSections: topSections,
+      topDownloads: topDownloads,
+      topSearches: topSearches,
+      topStudents: topStudents,
+      devices: devices
+    };
+  } catch (err) {
+    return { success: false, error: err.toString() };
+  }
+}
+
+// ----------------------------------------------------
+// CHANGE REQUESTS & LIVE PROFILE SHEET UPDATE HELPERS
+// ----------------------------------------------------
+function getChangeRequestsSheet(ss, createIfMissing) {
+  if (!ss) return null;
+  var reqSheet = ss.getSheetByName("ChangeRequests");
+  if (!reqSheet) {
+    if (!createIfMissing) return null;
+    reqSheet = ss.insertSheet("ChangeRequests");
+  }
+  if (reqSheet.getLastRow() === 0) {
+    reqSheet.appendRow([
+      "ID",
+      "Submitted At",
+      "USN",
+      "Name",
+      "Field",
+      "Old Value",
+      "New Value",
+      "Reason",
+      "Status",
+      "Admin Note"
+    ]);
+    try {
+      var hr = reqSheet.getRange(1, 1, 1, 10);
+      hr.setFontWeight("bold");
+      hr.setBackground("#ECFDF5");
+      reqSheet.setFrozenRows(1);
+    } catch (e) {}
+  } else {
+    try {
+      var noteColVal = String(reqSheet.getRange(1, 10).getValue() || "").trim();
+      if (!noteColVal) {
+        reqSheet.getRange(1, 10).setValue("Admin Note").setFontWeight("bold");
+      }
+    } catch (e) {}
+  }
+  return reqSheet;
+}
+
+function addChangeRequestsBatchToSheet(ss, requests) {
+  if (!ss) return { success: false, error: "Could not open Admin Spreadsheet" };
+  if (!Array.isArray(requests) || requests.length === 0) {
+    return { success: true, count: 0 };
+  }
+  var lock = LockService.getScriptLock();
+  var hasLock = false;
+  try {
+    hasLock = lock.tryLock(8000);
+    var reqSheet = getChangeRequestsSheet(ss, true);
+    var rowsToWrite = [];
+    for (var i = 0; i < requests.length; i++) {
+      var req = requests[i];
+      if (!req) continue;
+      rowsToWrite.push([
+        String(req.id || ("req-" + Date.now() + "-" + i)),
+        String(req.submitted_at || new Date().toISOString()),
+        String(req.student_usn || "").trim().toUpperCase(),
+        String(req.student_name || ""),
+        String(req.field_name || ""),
+        String(req.old_value || "NA"),
+        String(req.new_value || ""),
+        String(req.reason || ""),
+        String(req.status || "PENDING").toUpperCase(),
+        String(req.admin_note || "")
+      ]);
+    }
+    if (rowsToWrite.length > 0) {
+      var startRow = reqSheet.getLastRow() + 1;
+      reqSheet.getRange(startRow, 1, rowsToWrite.length, 10).setValues(rowsToWrite);
+      SpreadsheetApp.flush();
+    }
+    return { success: true, count: rowsToWrite.length };
+  } catch (err) {
+    return { success: false, error: err.toString() };
+  } finally {
+    if (hasLock) {
+      try { lock.releaseLock(); } catch (e) {}
+    }
+  }
+}
+
+
+// ----------------------------------------------------
+// ASSIGNMENTS & DEADLINES HELPERS (1 Tab per Semester: Sem-1 .. Sem-8)
+// ----------------------------------------------------
+function getAssignmentsSpreadsheet(customId) {
+  var id = (customId && String(customId).trim()) || getScriptProperty("ASSIGNMENTS_SPREADSHEET_ID", "");
+  if (id && id.length > 10) {
+    try {
+      return SpreadsheetApp.openById(id);
+    } catch (err) {
+      Logger.log("openById assignments failed: " + err);
+    }
+  }
+  return getAdminSpreadsheet("");
+}
+
+function getAssignmentsTab(ss, semester, createIfMissing) {
+  if (!ss) return null;
+  var semNum = Math.min(8, Math.max(1, parseInt(String(semester || 3), 10) || 3));
+  var preferredName = "Sem-" + semNum;
+  var candidates = [
+    preferredName,
+    "Sem " + semNum,
+    "Semester " + semNum,
+    "Semester-" + semNum,
+    "Sem" + semNum
+  ];
+  for (var i = 0; i < candidates.length; i++) {
+    var exact = ss.getSheetByName(candidates[i]);
+    if (exact) return exact;
+  }
+  var allSheets = ss.getSheets();
+  var targetNorm = "sem" + semNum;
+  var altNorm = "semester" + semNum;
+  for (var j = 0; j < allSheets.length; j++) {
+    var norm = String(allSheets[j].getName() || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (norm === targetNorm || norm === altNorm) {
+      return allSheets[j];
+    }
+  }
+  if (!createIfMissing) return null;
+  var created = ss.insertSheet(preferredName);
+  created.appendRow(["ID", "Name", "Deadline", "Subject", "Details", "Document"]);
+  try {
+    var hr = created.getRange(1, 1, 1, 6);
+    hr.setFontWeight("bold");
+    hr.setBackground("#F3E8FF");
+    created.setFrozenRows(1);
+  } catch (e) {}
+  return created;
+}
+
+function getAssignmentsFromSheet(customId, semester) {
+  var semNum = Math.min(8, Math.max(1, parseInt(String(semester || 3), 10) || 3));
+  var ss = getAssignmentsSpreadsheet(customId);
+  if (!ss) {
+    return { success: false, semester: semNum, assignments: [], error: "Could not open Assignments spreadsheet" };
+  }
+  var tab = getAssignmentsTab(ss, semNum, false);
+  if (!tab) {
+    return { success: true, semester: semNum, tabName: "Sem-" + semNum, assignments: [] };
+  }
+  var rows = tab.getDataRange().getValues();
+  if (!rows || rows.length < 2) {
+    return { success: true, semester: semNum, tabName: tab.getName(), assignments: [] };
+  }
+  var header = rows[0].map(function (h) {
+    return String(h || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  });
+  var findCol = function (aliases, fallbackIdx) {
+    for (var k = 0; k < aliases.length; k++) {
+      for (var c = 0; c < header.length; c++) {
+        if (header[c].indexOf(aliases[k]) !== -1) return c;
+      }
+    }
+    return fallbackIdx;
+  };
+  var hasIdCol = header.some(function (h) { return h === "id" || h.indexOf("assignmentid") !== -1; });
+  var idCol = hasIdCol ? findCol(["assignmentid", "id"], 0) : -1;
+  var nameCol = findCol(["assignmentname", "assignment", "name", "title"], hasIdCol ? 1 : 0);
+  var deadlineCol = findCol(["deadline", "duedate", "due", "submission", "date"], hasIdCol ? 2 : 1);
+  var subjectCol = findCol(["subject", "course", "paper"], hasIdCol ? 3 : 2);
+  var detailsCol = findCol(["details", "description", "desc", "instructions", "notes"], hasIdCol ? 4 : 3);
+  var docCol = findCol(["document", "doc", "semesterdata", "redirect", "link", "file"], hasIdCol ? 5 : 4);
+
+  var assignments = [];
+  for (var i = 1; i < rows.length; i++) {
+    var r = rows[i];
+    if (!r) continue;
+    var nameVal = String(r[nameCol] || "").trim();
+    var subjVal = String(r[subjectCol] || "").trim();
+    if (!nameVal && !subjVal) continue;
+    var rawDeadline = r[deadlineCol] instanceof Date
+      ? Utilities.formatDate(r[deadlineCol], Session.getScriptTimeZone() || "Asia/Kolkata", "yyyy-MM-dd")
+      : String(r[deadlineCol] || "").trim();
+
+    assignments.push({
+      id: (idCol >= 0 && r[idCol]) ? String(r[idCol]).trim() : ("asgn-s" + semNum + "-" + i),
+      semester: semNum,
+      name: nameVal,
+      deadline: rawDeadline,
+      subject: subjVal,
+      details: detailsCol >= 0 ? String(r[detailsCol] || "").trim() : "",
+      documentRef: docCol >= 0 ? String(r[docCol] || "").trim() : ""
+    });
+  }
+  return { success: true, semester: semNum, tabName: tab.getName(), assignments: assignments };
+}
+
+function saveAssignmentsToSheet(customId, semester, assignmentList) {
+  var semNum = Math.min(8, Math.max(1, parseInt(String(semester || 3), 10) || 3));
+  var ss = getAssignmentsSpreadsheet(customId);
+  if (!ss) {
+    return { success: false, error: "Could not open Assignments spreadsheet" };
+  }
+  var lock = LockService.getScriptLock();
+  var hasLock = false;
+  try {
+    hasLock = lock.tryLock(8000);
+    var tab = getAssignmentsTab(ss, semNum, true);
+    var header = ["ID", "Name", "Deadline", "Subject", "Details", "Document"];
+    var rows = [header];
+    var list = Array.isArray(assignmentList) ? assignmentList : [];
+    for (var i = 0; i < list.length; i++) {
+      var item = list[i];
+      if (!item || (!item.name && !item.subject)) continue;
+      rows.push([
+        String(item.id || ("asgn-s" + semNum + "-" + Date.now() + "-" + i)),
+        String(item.name || "").trim(),
+        String(item.deadline || "").trim(),
+        String(item.subject || "").trim(),
+        String(item.details || "").trim(),
+        String(item.documentRef || item.document || "").trim()
+      ]);
+    }
+    tab.clearContents();
+    tab.getRange(1, 1, rows.length, header.length).setValues(rows);
+    if (rows.length > 1) {
+      try {
+        tab.getRange(2, 3, rows.length - 1, 1).setNumberFormat("@");
+      } catch (e) {}
+    }
+    try {
+      var hr = tab.getRange(1, 1, 1, header.length);
+      hr.setFontWeight("bold");
+      hr.setBackground("#F3E8FF");
+      tab.setFrozenRows(1);
+    } catch (e) {}
+    SpreadsheetApp.flush();
+    return { success: true, semester: semNum, tabName: tab.getName(), count: rows.length - 1 };
+  } catch (err) {
+    return { success: false, error: err.toString() };
+  } finally {
+    if (hasLock) {
+      try { lock.releaseLock(); } catch (e) {}
+    }
+  }
+}
+
+function getProfileColumnForFieldName(fieldName) {
+  var norm = String(fieldName || "").trim().toLowerCase().replace(/\s+/g, " ");
+  if (norm === "name" || norm === "full name" || norm === "student name") return 3;
+  if (norm === "college email" || norm === "college mail") return 4;
+  if (norm === "personal email" || norm === "personal mail") return 5;
+  if (norm === "phone" || norm === "phone number" || norm === "mobile" || norm === "mobile number") return 6;
+  if (norm === "gender" || norm === "sex") return 7;
+  if (norm === "blood group" || norm === "blood_group") return 8;
+  if (norm === "age") return 9;
+  if (norm === "dob" || norm === "date of birth") return 10;
+  if (norm === "pob" || norm === "pob / address" || norm === "place of birth" || norm === "place of birth / city" || norm === "address") return 11;
+  if (norm === "leetcode" || norm === "leetcode url") return 12;
+  if (norm === "linkedin" || norm === "linkedin url") return 13;
+  if (norm === "github" || norm === "github url") return 14;
+  if (norm === "instagram" || norm === "instagram url") return 15;
+  if (norm === "category" || norm === "admission quota") return 19;
+  return 0;
+}
+
+function applyProfileChangeToSheet(profileSheetId, usn, fieldName, newValue) {
+  var targetSheetId = (profileSheetId && String(profileSheetId).trim().length > 10)
+    ? String(profileSheetId).trim()
+    : getScriptProperty("PROFILE_SPREADSHEET_ID", "");
+  if (!targetSheetId) {
+    return { updated: false, reason: "PROFILE_SPREADSHEET_ID not configured" };
+  }
+  var cleanUsn = String(usn || "").trim().toUpperCase();
+  if (!cleanUsn) {
+    return { updated: false, reason: "USN is missing" };
+  }
+  var colNum = getProfileColumnForFieldName(fieldName);
+  if (!colNum) {
+    return { updated: false, reason: "Field does not map to a single Profile column" };
+  }
+
+  try {
+    var pSS = SpreadsheetApp.openById(targetSheetId);
+    var pSheet = pSS.getSheets()[0];
+    if (!pSheet) {
+      return { updated: false, reason: "Profile sheet tab not found" };
+    }
+    var rows = pSheet.getDataRange().getValues();
+    var targetRow = -1;
+    for (var r = 1; r < rows.length; r++) {
+      var rowUsn = String(rows[r][1] || "").trim().toUpperCase();
+      if (rowUsn === cleanUsn) {
+        targetRow = r + 1;
+        break;
+      }
+    }
+    if (targetRow === -1) {
+      return { updated: false, reason: "Student USN not found in Profile sheet" };
+    }
+
+    var rawVal = String(newValue === undefined || newValue === null ? "" : newValue).trim();
+    // Strip leading sanitization quote if stored cleanly via text format
+    if (rawVal.charAt(0) === "'") {
+      rawVal = rawVal.slice(1);
+    }
+    var cell = pSheet.getRange(targetRow, colNum);
+    if (colNum === 6 || colNum === 10 || colNum === 11 || rawVal.charAt(0) === "+" || rawVal.charAt(0) === "=") {
+      cell.setNumberFormat("@");
+    }
+    cell.setValue(rawVal || "NA");
+    SpreadsheetApp.flush();
+    return { updated: true, row: targetRow, column: colNum, value: rawVal || "NA" };
+  } catch (err) {
+    return { updated: false, reason: err.toString() };
+  }
+}
+
+function parseMarksRequestField(fieldName) {
+  var raw = String(fieldName || "").trim();
+  if (raw.toLowerCase().indexOf("marks |") !== 0) return null;
+  var parts = raw.split("|");
+  if (parts.length < 4) return null;
+  var semStr = String(parts[1] || "").trim();
+  var semMatch = semStr.match(/\d+/);
+  var semester = semMatch ? parseInt(semMatch[0], 10) : 0;
+  var subjectCode = String(parts[2] || "").trim().toUpperCase();
+  var metric = String(parts.slice(3).join("|") || "").trim().toUpperCase();
+  if (!semester || !subjectCode || !metric) return null;
+  return {
+    isMarks: true,
+    semester: semester,
+    subjectCode: subjectCode,
+    metric: metric
+  };
+}
+
+function getSemesterMarksColumnIndex(semester, subjectCode, metric, rows) {
+  var code = String(subjectCode || "").trim().toUpperCase();
+  var m = String(metric || "").trim().toUpperCase();
+
+  var SEM1_COLS = {
+    "SDDE": { "CAE-1": 2, "CAE-2": 3, "TAE-1": 4, "TAE-2": 5, "TAE-3": 6, "ESE": 7, "INTERNALS": 8, "TOTAL": 9, "GRADE": 10, "GRADE POINT": 72, "CREDIT POINTS": 83 },
+    "AP": { "CAE-1": 11, "CAE-2": 12, "TAE-1": 13, "TAE-2": 14, "TAE-3": 15, "ESE": 16, "INTERNALS": 17, "TOTAL": 18, "GRADE": 19, "GRADE POINT": 73, "CREDIT POINTS": 84 },
+    "APL": { "CONTINUOUS ASSESSMENT": 20, "EXPERIENTIAL LEARNING": 21, "PRACTICAL": 22, "TOTAL": 23, "GRADE": 24, "GRADE POINT": 74, "CREDIT POINTS": 85 },
+    "EGD": { "CAE-1": 25, "CAE-2": 26, "TAE-1": 27, "TAE-2": 28, "TAE-3": 29, "ESE": 30, "INTERNALS": 31, "TOTAL": 32, "GRADE": 33, "GRADE POINT": 75, "CREDIT POINTS": 86 },
+    "EGDL": { "CONTINUOUS ASSESSMENT": 34, "EXPERIENTIAL LEARNING": 35, "PRACTICAL": 36, "TOTAL": 37, "GRADE": 38, "GRADE POINT": 76, "CREDIT POINTS": 87 },
+    "HN": { "CONTINUOUS ASSESSMENT": 39, "EXPERIENTIAL LEARNING": 40, "PRACTICAL": 41, "TOTAL": 42, "GRADE": 43, "GRADE POINT": 77, "CREDIT POINTS": 88 },
+    "PPS": { "UNIT TEST 1": 44, "UNIT TEST 2": 45, "UNIT TEST 3": 46, "UNIT TEST 4": 47, "UNIT TEST 5": 48, "UNIT TEST 6": 49, "ESE": 50, "INTERNALS": 51, "TOTAL": 52, "GRADE": 53, "GRADE POINT": 78, "CREDIT POINTS": 89 },
+    "PPSL": { "CONTINUOUS ASSESSMENT": 54, "EXPERIENTIAL LEARNING": 55, "PRACTICAL": 56, "TOTAL": 57, "GRADE": 58, "GRADE POINT": 79, "CREDIT POINTS": 90 },
+    "IKS": { "CAE-1": 59, "CAE-2": 60, "ESE": 61, "INTERNALS": 62, "TOTAL": 63, "GRADE": 64, "GRADE POINT": 80, "CREDIT POINTS": 91 },
+    "LLC-1": { "OBJECTIVE TEST": 65, "REPORT": 66, "ATTENDANCE": 67, "TOTAL": 68, "GRADE": 69, "GRADE POINT": 81, "CREDIT POINTS": 92 },
+    "INCENTIVES": { "GRADE": 70, "INCENTIVES SCORE": 71, "TOTAL": 71, "GRADE POINT": 82, "CREDIT POINTS": 93 },
+    "INC": { "GRADE": 70, "INCENTIVES SCORE": 71, "TOTAL": 71, "GRADE POINT": 82, "CREDIT POINTS": 93 },
+    "SUMMARY": { "TOTAL GRADE POINTS": 94, "SGPA": 95, "RESULT STATUS": 96, "STATUS": 96 }
+  };
+
+  var SEM2_COLS = {
+    "ICLA": { "CAE-1": 2, "CAE-2": 3, "TAE-1": 4, "TAE-2": 5, "TAE-3": 6, "ESE": 7, "INTERNALS": 8, "TOTAL": 9, "GRADE": 10, "GRADE POINT": 78, "CREDIT POINTS": 90 },
+    "CFE": { "CAE-1": 11, "CAE-2": 12, "TAE-1": 13, "TAE-2": 14, "TAE-3": 15, "INTERNALS": 16, "ESE": 17, "TOTAL": 18, "GRADE": 19, "GRADE POINT": 79, "CREDIT POINTS": 91 },
+    "ECL": { "CONTINUOUS ASSESSMENT": 20, "EXPERIENTIAL LEARNING": 21, "PRACTICAL": 22, "TOTAL": 23, "GRADE": 24, "GRADE POINT": 80, "CREDIT POINTS": 92 },
+    "EE": { "CAE-1": 25, "CAE-2": 26, "TAE-1": 27, "TAE-2": 28, "TAE-3": 29, "INTERNALS": 30, "ESE": 31, "TOTAL": 32, "GRADE": 33, "GRADE POINT": 81, "CREDIT POINTS": 93 },
+    "EEL": { "CONTINUOUS ASSESSMENT": 34, "EXPERIENTIAL LEARNING": 35, "PRACTICAL": 36, "TOTAL": 37, "GRADE": 38, "GRADE POINT": 82, "CREDIT POINTS": 94 },
+    "WDL": { "CONTINUOUS ASSESSMENT": 39, "EXPERIENTIAL LEARNING": 40, "PRACTICAL": 41, "TOTAL": 42, "GRADE": 43, "GRADE POINT": 83, "CREDIT POINTS": 95 },
+    "CE": { "CAE-1": 44, "CAE-2": 45, "TAE-1": 46, "TAE-2": 47, "TAE-3": 48, "INTERNALS": 49, "ESE": 50, "TOTAL": 51, "GRADE": 52, "GRADE POINT": 84, "CREDIT POINTS": 96 },
+    "CEL": { "CONTINUOUS ASSESSMENT": 53, "EXPERIENTIAL LEARNING": 54, "PRACTICAL": 55, "TOTAL": 56, "GRADE": 57, "GRADE POINT": 85, "CREDIT POINTS": 97 },
+    "SMP": { "UNIT TEST 1": 58, "UNIT TEST 2": 59, "UNIT TEST 3": 60, "UNIT TEST 4": 61, "INTERNALS": 62, "ESE": 63, "TOTAL": 64, "GRADE": 65, "GRADE POINT": 86, "CREDIT POINTS": 98 },
+    "SMPL": { "CONTINUOUS ASSESSMENT": 66, "EXPERIENTIAL LEARNING": 67, "PRACTICAL": 68, "TOTAL": 69, "GRADE": 70, "GRADE POINT": 87, "CREDIT POINTS": 99 },
+    "LLC": { "OBJECTIVE TEST": 71, "REPORT": 72, "ATTENDANCE": 73, "TOTAL": 74, "GRADE": 75, "GRADE POINT": 88, "CREDIT POINTS": 100 },
+    "LLC-2": { "OBJECTIVE TEST": 71, "REPORT": 72, "ATTENDANCE": 73, "TOTAL": 74, "GRADE": 75, "GRADE POINT": 88, "CREDIT POINTS": 100 },
+    "INCENTIVES": { "GRADE": 76, "INCENTIVES SCORE": 77, "TOTAL": 77, "GRADE POINT": 89, "CREDIT POINTS": 101 },
+    "INC": { "GRADE": 76, "INCENTIVES SCORE": 77, "TOTAL": 77, "GRADE POINT": 89, "CREDIT POINTS": 101 },
+    "SUMMARY": { "TOTAL GRADE POINTS": 102, "SGPA": 103, "RESULT STATUS": 104, "STATUS": 104 }
+  };
+
+  if (semester === 1 && SEM1_COLS[code] && SEM1_COLS[code][m] !== undefined) {
+    return SEM1_COLS[code][m];
+  }
+  if (semester === 2 && SEM2_COLS[code] && SEM2_COLS[code][m] !== undefined) {
+    return SEM2_COLS[code][m];
+  }
+
+  if (semester === 3) {
+    var headerRow = rows && rows[0] ? rows[0] : [];
+    var secondRow = rows && rows[1] ? rows[1] : [];
+    var isNewLayout =
+      headerRow.length >= 165 ||
+      secondRow.length >= 165 ||
+      String(headerRow[124] || "").toUpperCase().indexOf("SOLAR") !== -1 ||
+      String(secondRow[100] || "").toUpperCase().indexOf("TAE") !== -1;
+    var gpOffset = isNewLayout ? 142 : 130;
+    var cpOffset = isNewLayout ? 155 : 143;
+
+    var SEM3_COLS = {
+      "DMGT": { "CAE-1": 2, "CAE-2": 3, "TAE-1": 4, "TAE-2": 5, "TAE-3": 6, "ESE": 7, "INTERNALS": 8, "TOTAL": 9, "GRADE": 10, "GRADE POINT": gpOffset, "CREDIT POINTS": cpOffset },
+      "CAO": { "CAE-1": 11, "CAE-2": 12, "TAE-1": 13, "TAE-2": 14, "TAE-3": 15, "ESE": 16, "INTERNALS": 17, "TOTAL": 18, "GRADE": 19, "GRADE POINT": gpOffset + 1, "CREDIT POINTS": cpOffset + 1 },
+      "DSA": { "UNIT TEST 1": 20, "UNIT TEST 2": 21, "UNIT TEST 3": 22, "UNIT TEST 4": 23, "UNIT TEST 5": 24, "UNIT TEST 6": 25, "ESE": 26, "INTERNALS": 27, "TOTAL": 28, "GRADE": 29, "GRADE POINT": gpOffset + 2, "CREDIT POINTS": cpOffset + 2 },
+      "DSAL": { "CONTINUOUS ASSESSMENT": 30, "EXPERIENTIAL LEARNING": 31, "PRACTICAL": 32, "TOTAL": 33, "GRADE": 34, "GRADE POINT": gpOffset + 3, "CREDIT POINTS": cpOffset + 3 },
+      "FCC": { "CONTINUOUS ASSESSMENT": 35, "EXPERIENTIAL LEARNING": 36, "PRACTICAL": 37, "TOTAL": 38, "GRADE": 39, "GRADE POINT": gpOffset + 4, "CREDIT POINTS": cpOffset + 4 },
+      "ED": { "CAE-2": 40, "TAE-1": 41, "TAE-2": 42, "TAE-3": 43, "TOTAL": 44, "GRADE": 45, "GRADE POINT": gpOffset + 5, "CREDIT POINTS": cpOffset + 5 },
+      "ES": { "OBJECTIVE TEST": 46, "REPORT": 47, "ATTENDANCE": 48, "TOTAL": 49, "GRADE": 50, "GRADE POINT": gpOffset + 6, "CREDIT POINTS": cpOffset + 6 },
+      "WFBFD": { "CAE-1": 51, "CAE-2": 52, "TAE-1": 53, "TAE-2": 54, "TAE-3": 55, "ESE": 56, "INTERNALS": 57, "TOTAL": 58, "GRADE": 59, "GRADE POINT": gpOffset + 7, "CREDIT POINTS": cpOffset + 7 },
+      "WFBFDL": { "CONTINUOUS ASSESSMENT": 60, "EXPERIENTIAL LEARNING": 61, "PRACTICAL": 62, "TOTAL": 63, "GRADE": 64, "GRADE POINT": gpOffset + 8, "CREDIT POINTS": cpOffset + 8 },
+      "DEFM": { "CAE-1": 65, "CAE-2": 66, "TAE-1": 67, "TAE-2": 68, "TAE-3": 69, "ESE": 70, "INTERNALS": 71, "TOTAL": 72, "GRADE": 73, "GRADE POINT": gpOffset + 7, "CREDIT POINTS": cpOffset + 7 },
+      "DEFML": { "CONTINUOUS ASSESSMENT": 74, "EXPERIENTIAL LEARNING": 75, "PRACTICAL": 76, "TOTAL": 77, "GRADE": 78, "GRADE POINT": gpOffset + 8, "CREDIT POINTS": cpOffset + 8 },
+      "BE": { "CAE-1": 79, "CAE-2": 80, "TAE-1": 81, "TAE-2": 82, "TAE-3": 83, "ESE": 84, "INTERNALS": 85, "TOTAL": 86, "GRADE": 87, "GRADE POINT": gpOffset + 7, "CREDIT POINTS": cpOffset + 7 },
+      "BA": { "CAE-1": 88, "CAE-2": 89, "TAE-1": 90, "TAE-2": 91, "TAE-3": 92, "ESE": 93, "INTERNALS": 94, "TOTAL": 95, "GRADE": 96, "GRADE POINT": gpOffset + 7, "CREDIT POINTS": cpOffset + 7 },
+      "DCD": isNewLayout
+        ? { "CAE-1": 97, "CAE-2": 98, "ESE": 99, "TAE-1": 100, "TAE-2": 101, "TAE-3": 102, "INTERNALS": 103, "TOTAL": 104, "GRADE": 105, "GRADE POINT": gpOffset + 9, "CREDIT POINTS": cpOffset + 9 }
+        : { "CAE-1": 97, "CAE-2": 98, "ESE": 99, "INTERNALS": 100, "TOTAL": 101, "GRADE": 102, "GRADE POINT": gpOffset + 9, "CREDIT POINTS": cpOffset + 9 },
+      "EST": isNewLayout
+        ? { "CAE-1": 106, "CAE-2": 107, "ESE": 108, "TAE-1": 109, "TAE-2": 110, "TAE-3": 111, "INTERNALS": 112, "TOTAL": 113, "GRADE": 114, "GRADE POINT": gpOffset + 9, "CREDIT POINTS": cpOffset + 9 }
+        : { "CAE-1": 103, "CAE-2": 104, "ESE": 105, "INTERNALS": 106, "TOTAL": 107, "GRADE": 108, "GRADE POINT": gpOffset + 9, "CREDIT POINTS": cpOffset + 9 },
+      "EDP": isNewLayout
+        ? { "CAE-1": 115, "CAE-2": 116, "ESE": 117, "TAE-1": 118, "TAE-2": 119, "TAE-3": 120, "INTERNALS": 121, "TOTAL": 122, "GRADE": 123, "GRADE POINT": gpOffset + 9, "CREDIT POINTS": cpOffset + 9 }
+        : { "CAE-1": 109, "CAE-2": 110, "ESE": 111, "INTERNALS": 112, "TOTAL": 113, "GRADE": 114, "GRADE POINT": gpOffset + 9, "CREDIT POINTS": cpOffset + 9 },
+      "SPS": isNewLayout
+        ? { "CAE-1": 124, "CAE-2": 125, "ESE": 126, "TAE-1": 127, "TAE-2": 128, "TAE-3": 129, "INTERNALS": 130, "TOTAL": 131, "GRADE": 132, "GRADE POINT": gpOffset + 9, "CREDIT POINTS": cpOffset + 9 }
+        : { "CAE-1": 115, "CAE-2": 116, "ESE": 117, "INTERNALS": 118, "TOTAL": 119, "GRADE": 120, "GRADE POINT": gpOffset + 9, "CREDIT POINTS": cpOffset + 9 },
+      "CEP/FP": isNewLayout
+        ? { "OBJECTIVE TEST": 133, "REPORT": 134, "ATTENDANCE": 135, "TOTAL": 136, "GRADE": 137, "GRADE POINT": gpOffset + 10, "CREDIT POINTS": cpOffset + 10 }
+        : { "OBJECTIVE TEST": 121, "REPORT": 122, "ATTENDANCE": 123, "TOTAL": 124, "GRADE": 125, "GRADE POINT": gpOffset + 10, "CREDIT POINTS": cpOffset + 10 },
+      "NPTEL": isNewLayout
+        ? { "NPTEL SCORE": 138, "TOTAL": 138, "GRADE": 139, "GRADE POINT": gpOffset + 11, "CREDIT POINTS": cpOffset + 11 }
+        : { "NPTEL SCORE": 126, "TOTAL": 126, "GRADE": 127, "GRADE POINT": gpOffset + 11, "CREDIT POINTS": cpOffset + 11 },
+      "INC": isNewLayout
+        ? { "GRADE": 140, "INCENTIVES SCORE": 141, "TOTAL": 141, "GRADE POINT": gpOffset + 12, "CREDIT POINTS": cpOffset + 12 }
+        : { "GRADE": 128, "INCENTIVES SCORE": 129, "TOTAL": 129, "GRADE POINT": gpOffset + 12, "CREDIT POINTS": cpOffset + 12 },
+      "INCENTIVES": isNewLayout
+        ? { "GRADE": 140, "INCENTIVES SCORE": 141, "TOTAL": 141, "GRADE POINT": gpOffset + 12, "CREDIT POINTS": cpOffset + 12 }
+        : { "GRADE": 128, "INCENTIVES SCORE": 129, "TOTAL": 129, "GRADE POINT": gpOffset + 12, "CREDIT POINTS": cpOffset + 12 },
+      "SUMMARY": isNewLayout
+        ? { "TOTAL CREDITS": 168, "SGPA": 169, "RESULT STATUS": 170, "STATUS": 170 }
+        : { "TOTAL CREDITS": 156, "SGPA": 157, "RESULT STATUS": 158, "STATUS": 158 }
+    };
+
+    if (SEM3_COLS[code] && SEM3_COLS[code][m] !== undefined) {
+      return SEM3_COLS[code][m];
+    }
+  }
+
+  return -1;
+}
+
+function normalizeMarksText(str) {
+  return String(str || "")
+    .replace(/\[[^\]]*\]/g, " ")
+    .replace(/[\r\n]+/g, " ")
+    .replace(/continious/gi, "continuous")
+    .replace(/&/g, " and ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toUpperCase();
+}
+
+function normalizeMarksToken(str) {
+  return normalizeMarksText(str).replace(/[^A-Z0-9]/g, "");
+}
+
+function normalizeMarksMetricKey(metric) {
+  var text = normalizeMarksText(metric);
+  var compact = text.replace(/[^A-Z0-9]/g, "");
+  if (!compact) return "";
+
+  if (compact === "GRADEPOINTS" || compact === "GRADEPOINT") return "GRADE_POINT";
+  if (compact === "CREDITPOINTS" || compact === "CREDITPOINT") return "CREDIT_POINT";
+  if (compact === "CONTINUOUSASSESSMENT" || compact === "CA") return "CONTINUOUS_ASSESSMENT";
+  if (compact === "EXPERIENTIALLEARNING" || compact === "EL") return "EXPERIENTIAL_LEARNING";
+  if (compact === "OBJECTIVETEST") return "OBJECTIVE_TEST";
+  if (compact === "INTERNAL" || compact === "INTERNALS") return "INTERNALS";
+  if (compact === "TOTALCREDITS") return "TOTAL_CREDITS";
+  if (compact === "TOTALGRADEPOINTS") return "TOTAL_GRADE_POINTS";
+  if (compact === "RESULTSTATUS" || compact === "STATUS" || compact === "PASSORFAIL") return "RESULT_STATUS";
+  if (compact === "INCENTIVESSCORE" || compact === "INCENTIVES") return "INCENTIVES_SCORE";
+  if (compact === "NPTELSCORE" || compact === "NPTELMARKS" || compact === "MARKS") return "MARKS";
+  return compact;
+}
+
+function buildMarksAcronym(phrase) {
+  var stop = { AND: true, OF: true, FOR: true, TO: true, IN: true, THE: true, WITH: true, ON: true };
+  var words = normalizeMarksText(phrase).split(/[^A-Z0-9]+/);
+  var out = "";
+  for (var i = 0; i < words.length; i++) {
+    var w = words[i];
+    if (!w || stop[w]) continue;
+    out += w.charAt(0);
+  }
+  return out;
+}
+
+function isSystemMarksSummaryTab(name) {
+  var norm = normalizeMarksToken(name);
+  if (!norm) return true;
+  if (norm === "MASTERSHEET" || norm === "MASTER" || norm === "RESULT" || norm === "RESULTS") return true;
+  if (/^SEM\d*DETAILS$/.test(norm)) return true;
+  return false;
+}
+
+function getSemesterDetailsLookup(mSS, semester) {
+  var map = {};
+  if (!mSS) return map;
+
+  var allSheets = mSS.getSheets();
+  var detailsSheet = null;
+  var targetToken = "SEM" + semester + "DETAILS";
+
+  for (var i = 0; i < allSheets.length; i++) {
+    var tok = normalizeMarksToken(allSheets[i].getName());
+    if (tok === targetToken) {
+      detailsSheet = allSheets[i];
+      break;
+    }
+    if (!detailsSheet && /^SEM\d*DETAILS$/.test(tok)) {
+      detailsSheet = allSheets[i];
+    }
+  }
+  if (!detailsSheet) return map;
+
+  var rows = detailsSheet.getDataRange().getValues();
+  var currentGroup = "";
+  for (var r = 1; r < rows.length; r++) {
+    var row = rows[r];
+    if (!row) continue;
+    var col1 = String(row[1] || "").trim();
+    var col2 = String(row[2] || "").trim();
+    var col3 = String(row[3] || "").trim();
+
+    // SEM3-Details format: [Sr, GroupCode|Code, SubCode, SubjectName, Credits, MaxMarks]
+    if (rows[0] && rows[0].length >= 6) {
+      if (col2) {
+        if (col1) currentGroup = col1.toUpperCase();
+        var subKey = col2.toUpperCase();
+        map[subKey] = {
+          groupCode: currentGroup,
+          subjectName: col3
+        };
+      } else if (col1) {
+        currentGroup = "";
+        map[col1.toUpperCase()] = {
+          groupCode: "",
+          subjectName: col3 || col2
+        };
+      }
+    } else if (col1) {
+      // SEM1 / SEM2 format: [Sr, Code, SubjectName, Credits, MaxMarks]
+      map[col1.toUpperCase()] = {
+        groupCode: "",
+        subjectName: col2 || col3
+      };
+    }
+  }
+  return map;
+}
+
+function getSubjectNameAliases(semester, subjectCode, detailsMap) {
+  var code = String(subjectCode || "").trim().toUpperCase();
+  var names = [];
+  if (detailsMap && detailsMap[code] && detailsMap[code].subjectName) {
+    names.push(detailsMap[code].subjectName);
+  }
+  var fallbackNames = {
+    WFBFD: "Web Fundamentals and Basic Frontend Design",
+    WFBFDL: "Web Fundamentals and Basic Frontend Design Lab",
+    DEFM: "Digital Electronics and Fundamentals of Microcontroller",
+    DEFML: "Digital Electronics and Fundamentals of Microcontroller Lab",
+    BE: "Business Economics",
+    BA: "Introduction to Business Analytics",
+    DCD: "Digital Circuit Design",
+    EST: "Energy Systems and Technologies",
+    EDP: "Ethics and Data Privacy",
+    SPS: "Solar Photovoltaic Systems"
+  };
+  if (fallbackNames[code]) names.push(fallbackNames[code]);
+  return names;
+}
+
+function doesHeaderBlockMatchSubject(headerText, subjectCode, subjectNames) {
+  var rawHdr = String(headerText || "").trim();
+  if (!rawHdr) return false;
+  var hdrToken = normalizeMarksToken(rawHdr);
+  var codeToken = normalizeMarksToken(subjectCode);
+  if (!hdrToken || !codeToken) return false;
+
+  if (hdrToken === codeToken) return true;
+  if (codeToken === "INC" && hdrToken === "INCENTIVES") return true;
+  if (codeToken === "INCENTIVES" && hdrToken === "INC") return true;
+
+  for (var i = 0; i < subjectNames.length; i++) {
+    var nameToken = normalizeMarksToken(subjectNames[i]);
+    if (nameToken && hdrToken === nameToken) {
+      return true;
+    }
+  }
+
+  // Exact acronym match (e.g. "Web Fundamentals & Basic Frontend Design" -> WFBFD)
+  var acronym = buildMarksAcronym(rawHdr);
+  if (acronym && acronym === codeToken) return true;
+
+  // Handle "Introduction to <Subject>" -> e.g. "Introduction to Business Analytics" -> BA
+  var cleanIntro = normalizeMarksText(rawHdr).replace(/^INTRODUCTION\s+TO\s+/, "");
+  if (cleanIntro && buildMarksAcronym(cleanIntro) === codeToken) return true;
+
+  return false;
+}
+
+function findSubjectHeaderBlocks(rows) {
+  var blocks = [];
+  if (!rows || rows.length === 0) return blocks;
+  var row0 = rows[0] || [];
+  var col = 2;
+  while (col < row0.length) {
+    var title = String(row0[col] || "").trim();
+    if (!title) {
+      col++;
+      continue;
+    }
+    var endCol = col + 1;
+    while (endCol < row0.length && !String(row0[endCol] || "").trim()) {
+      endCol++;
+    }
+    blocks.push({
+      title: title,
+      startCol: col,
+      endCol: endCol
+    });
+    col = endCol;
+  }
+  return blocks;
+}
+
+function detectSubjectHeaderRowCount(rows) {
+  if (!rows || rows.length < 2) return 1;
+  var r1c0 = String(rows[1][0] || "").trim().toUpperCase();
+  var r0c0 = String(rows[0][0] || "").trim().toUpperCase();
+  if (r1c0 === "USN" || r0c0.indexOf("STUDENT DETAILS") === 0 && r1c0.indexOf("USN") !== -1) {
+    return 2;
+  }
+  return 1;
+}
+
+function findSubjectColumnInRange(rows, headerRowCount, startCol, endCol, subjectCode, metric) {
+  var targetMetricKey = normalizeMarksMetricKey(metric);
+  if (!targetMetricKey) return -1;
+
+  var codeToken = normalizeMarksToken(subjectCode);
+  var headerRow = headerRowCount >= 2 ? (rows[1] || []) : (rows[0] || []);
+  var limit = Math.min(endCol, headerRow.length);
+
+  for (var c = Math.max(0, startCol); c < limit; c++) {
+    var rawHeader = String(headerRow[c] || "");
+    var cellKey = normalizeMarksMetricKey(rawHeader);
+    if (!cellKey) continue;
+
+    // Strip optional subject-code prefix from cell header (e.g. "DSAL Continious Assessment")
+    var cellToken = normalizeMarksToken(rawHeader);
+    var strippedKey = "";
+    if (codeToken && cellToken.indexOf(codeToken) === 0 && cellToken.length > codeToken.length) {
+      strippedKey = normalizeMarksMetricKey(cellToken.slice(codeToken.length));
+    }
+
+    if (cellKey === targetMetricKey || (strippedKey && strippedKey === targetMetricKey)) return c;
+
+    // NPTEL stores total/score in column labeled "Marks"
+    if (
+      subjectCode === "NPTEL" &&
+      (targetMetricKey === "MARKS" || targetMetricKey === "TOTAL") &&
+      (cellKey === "MARKS" || cellKey === "TOTAL" || strippedKey === "MARKS" || strippedKey === "TOTAL")
+    ) {
+      return c;
+    }
+
+    // Incentives stores score in column labeled "Incentives" (or Incentives Score) and Grade in "INCENTIVES Grade" / "Grade"
+    if (subjectCode === "INC" || subjectCode === "INCENTIVES") {
+      if (targetMetricKey === "GRADE" && (cellKey === "GRADE" || cellKey === "INCENTIVESGRADE" || strippedKey === "GRADE")) {
+        return c;
+      }
+      if (
+        (targetMetricKey === "INCENTIVES_SCORE" || targetMetricKey === "TOTAL") &&
+        (cellKey === "INCENTIVES_SCORE" || cellKey === "TOTAL" || strippedKey === "TOTAL")
+      ) {
+        return c;
+      }
+    }
+  }
+
+  // Sem 2 Incentives sheet leaves row 2 col D blank even though values live in col D (index 3)
+  if ((subjectCode === "INC" || subjectCode === "INCENTIVES") && (targetMetricKey === "INCENTIVES_SCORE" || targetMetricKey === "TOTAL")) {
+    return 3;
+  }
+  if ((subjectCode === "INC" || subjectCode === "INCENTIVES") && targetMetricKey === "GRADE") {
+    return 2;
+  }
+
+  return -1;
+}
+
+function resolveSubjectTargetTab(mSS, semester, subjectCode, detailsMap) {
+  var allSheets = mSS.getSheets();
+  var code = String(subjectCode || "").trim().toUpperCase();
+  var detailsEntry = detailsMap && detailsMap[code] ? detailsMap[code] : null;
+  var subjectNames = getSubjectNameAliases(semester, code, detailsMap);
+
+  var directTokens = [normalizeMarksToken(code)];
+  if (code === "INC" || code === "INCENTIVES") {
+    directTokens.push("INCENTIVES");
+    directTokens.push("INC");
+  }
+  if (code === "LLC") {
+    directTokens.push("LLC" + semester);
+    directTokens.push("LLC1");
+    directTokens.push("LLC2");
+  }
+
+  // 1. Direct standalone subject tab (DSA, DSAL, DMGT, CAO, SDDE, ICLA, NPTEL, Incentives, CEP/FP, etc.)
+  for (var i = 0; i < allSheets.length; i++) {
+    var sheet = allSheets[i];
+    var sName = sheet.getName();
+    if (isSystemMarksSummaryTab(sName)) continue;
+    var sToken = normalizeMarksToken(sName);
+    if (directTokens.indexOf(sToken) !== -1) {
+      var rows = sheet.getDataRange().getValues();
+      var headerCount = detectSubjectHeaderRowCount(rows);
+      var maxCols = Math.max(
+        rows[0] ? rows[0].length : 0,
+        headerCount >= 2 && rows[1] ? rows[1].length : 0
+      );
+      return {
+        sheet: sheet,
+        rows: rows,
+        headerRowCount: headerCount,
+        startCol: 2,
+        endCol: maxCols
+      };
+    }
+  }
+
+  // 2. Shared/group tab lookup (e.g. WFBFD/DCD inside MDM or OE, or future Sem 4-8 group tabs)
+  var fallbackGroupMap = {
+    WFBFD: "MDM", WFBFDL: "MDM", DEFM: "MDM", DEFML: "MDM", BE: "MDM", BA: "MDM",
+    DCD: "OE", EST: "OE", EDP: "OE", SPS: "OE"
+  };
+  var preferredGroup = (detailsEntry && detailsEntry.groupCode) || fallbackGroupMap[code] || "";
+  var candidateSheets = [];
+
+  if (preferredGroup) {
+    var grpTok = normalizeMarksToken(preferredGroup);
+    for (var g = 0; g < allSheets.length; g++) {
+      if (!isSystemMarksSummaryTab(allSheets[g].getName()) && normalizeMarksToken(allSheets[g].getName()) === grpTok) {
+        candidateSheets.push(allSheets[g]);
+      }
+    }
+  }
+  for (var a = 0; a < allSheets.length; a++) {
+    var cand = allSheets[a];
+    if (isSystemMarksSummaryTab(cand.getName())) continue;
+    if (candidateSheets.indexOf(cand) === -1) {
+      candidateSheets.push(cand);
+    }
+  }
+
+  for (var s = 0; s < candidateSheets.length; s++) {
+    var grpSheet = candidateSheets[s];
+    var grpRows = grpSheet.getDataRange().getValues();
+    if (!grpRows || grpRows.length === 0) continue;
+    var grpBlocks = findSubjectHeaderBlocks(grpRows);
+    for (var b = 0; b < grpBlocks.length; b++) {
+      if (doesHeaderBlockMatchSubject(grpBlocks[b].title, code, subjectNames)) {
+        return {
+          sheet: grpSheet,
+          rows: grpRows,
+          headerRowCount: detectSubjectHeaderRowCount(grpRows),
+          startCol: grpBlocks[b].startCol,
+          endCol: grpBlocks[b].endCol
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
+function applyMarksChangeToSheet(semesterSpreadsheetId, usn, fieldName, newValue) {
+  var parsed = parseMarksRequestField(fieldName);
+  if (!parsed) {
+    return { updated: false, isMarks: false, reason: "Not a semester marks request" };
+  }
+  var targetSheetId = (semesterSpreadsheetId && String(semesterSpreadsheetId).trim().length > 10)
+    ? String(semesterSpreadsheetId).trim()
+    : getScriptProperty("SEM" + parsed.semester + "_SPREADSHEET_ID", "");
+  if (!targetSheetId) {
+    return { updated: false, isMarks: true, reason: "Semester " + parsed.semester + " spreadsheet ID is missing" };
+  }
+  var cleanUsn = String(usn || "").trim().toUpperCase();
+  if (!cleanUsn) {
+    return { updated: false, isMarks: true, reason: "USN is missing" };
+  }
+
+  try {
+    var mSS = SpreadsheetApp.openById(targetSheetId);
+
+    var rawVal = String(newValue === undefined || newValue === null ? "" : newValue).trim();
+    if (rawVal.charAt(0) === "'") {
+      rawVal = rawVal.slice(1);
+    }
+
+    var isTextMetric = parsed.metric === "GRADE" || parsed.metric === "RESULT STATUS" || parsed.metric === "STATUS";
+    var writeVal = rawVal || "-";
+    if (!isTextMetric && rawVal !== "" && rawVal !== "-" && rawVal !== "AB" && rawVal !== "PASS" && rawVal !== "FAIL" && rawVal !== "IP" && !isNaN(Number(rawVal))) {
+      writeVal = Number(rawVal);
+    }
+
+    // 1. Summary fields (SGPA / Result Status) have no dedicated subject sheet; update only if non-formula
+    if (parsed.subjectCode === "SUMMARY") {
+      var mSheet = mSS.getSheetByName("Master-Sheet") || mSS.getSheets()[0];
+      if (!mSheet) {
+        return { updated: false, isMarks: true, reason: "Master-Sheet tab not found" };
+      }
+      var mRows = mSheet.getDataRange().getValues();
+      var mTargetRow = -1;
+      for (var mr = 1; mr < mRows.length; mr++) {
+        if (String(mRows[mr][0] || "").trim().toUpperCase() === cleanUsn) {
+          mTargetRow = mr + 1;
+          break;
+        }
+      }
+      if (mTargetRow === -1) {
+        return { updated: false, isMarks: true, reason: "Student USN not found in Semester " + parsed.semester + " sheet" };
+      }
+      var sumColIdx = getSemesterMarksColumnIndex(parsed.semester, parsed.subjectCode, parsed.metric, mRows);
+      if (sumColIdx < 0) {
+        // Dynamic summary header fallback for Sem 4-8 Master-Sheet
+        sumColIdx = findSubjectColumnInRange(
+          mRows,
+          detectSubjectHeaderRowCount(mRows),
+          0,
+          mRows[0] ? mRows[0].length : 0,
+          "SUMMARY",
+          parsed.metric
+        );
+      }
+      if (sumColIdx < 0) {
+        return {
+          updated: false,
+          isMarks: true,
+          reason: "Summary column mapping not found for Sem " + parsed.semester + " (" + parsed.metric + ")"
+        };
+      }
+      var sumCell = mSheet.getRange(mTargetRow, sumColIdx + 1);
+      if (sumCell.getFormula()) {
+        return {
+          updated: false,
+          isMarks: true,
+          reason: "Summary (" + parsed.metric + ") on Master-Sheet is calculated by a formula; update the subject marks directly instead."
+        };
+      }
+      if (typeof writeVal === "string" && (writeVal.charAt(0) === "+" || writeVal.charAt(0) === "=")) {
+        sumCell.setNumberFormat("@");
+      }
+      sumCell.setValue(writeVal);
+      SpreadsheetApp.flush();
+      return {
+        updated: true,
+        isMarks: true,
+        semester: parsed.semester,
+        sheetName: mSheet.getName(),
+        row: mTargetRow,
+        column: sumColIdx + 1,
+        value: String(writeVal)
+      };
+    }
+
+    // 2. Subject-wise sheet resolution (works dynamically for Sem 1-8 including group tabs like MDM / OE)
+    var detailsMap = getSemesterDetailsLookup(mSS, parsed.semester);
+    var resolved = resolveSubjectTargetTab(mSS, parsed.semester, parsed.subjectCode, detailsMap);
+    if (!resolved || !resolved.sheet) {
+      return {
+        updated: false,
+        isMarks: true,
+        reason: "Subject sheet tab not found for Sem " + parsed.semester + " '" + parsed.subjectCode + "' (Master-Sheet kept formula-safe)."
+      };
+    }
+
+    var targetSheet = resolved.sheet;
+    var rows = resolved.rows;
+    var targetRow = -1;
+    for (var r = resolved.headerRowCount; r < rows.length; r++) {
+      var rowUsn = String(rows[r][0] || "").trim().toUpperCase();
+      if (rowUsn === cleanUsn) {
+        targetRow = r + 1;
+        break;
+      }
+    }
+    if (targetRow === -1) {
+      return {
+        updated: false,
+        isMarks: true,
+        reason: "Student USN " + cleanUsn + " not found in '" + targetSheet.getName() + "' sheet (Sem " + parsed.semester + ")."
+      };
+    }
+
+    var colIdx = findSubjectColumnInRange(
+      rows,
+      resolved.headerRowCount,
+      resolved.startCol,
+      resolved.endCol,
+      parsed.subjectCode,
+      parsed.metric
+    );
+    if (colIdx < 0) {
+      return {
+        updated: false,
+        isMarks: true,
+        reason: "Column '" + parsed.metric + "' not found in '" + targetSheet.getName() + "' sheet for " + parsed.subjectCode + " (Sem " + parsed.semester + ")."
+      };
+    }
+
+    var cell = targetSheet.getRange(targetRow, colIdx + 1);
+    if (typeof writeVal === "string" && (writeVal.charAt(0) === "+" || writeVal.charAt(0) === "=")) {
+      cell.setNumberFormat("@");
+    }
+    cell.setValue(writeVal);
+
+    SpreadsheetApp.flush();
+    return {
+      updated: true,
+      isMarks: true,
+      semester: parsed.semester,
+      sheetName: targetSheet.getName(),
+      row: targetRow,
+      column: colIdx + 1,
+      value: String(writeVal)
+    };
+  } catch (err) {
+    return { updated: false, isMarks: true, reason: err.toString() };
+  }
+}
+
+function setCurrentSemesterInSheets(ss, data) {
+  var semNum = parseInt(String((data && data.semester) || ""), 10);
+  if (isNaN(semNum) || semNum < 1 || semNum > 8) {
+    return { success: false, error: "Semester must be a number between 1 and 8." };
+  }
+  var yearNum = Math.ceil(semNum / 2);
+  var rawTarget = String((data && (data.targetUsn || data.usn)) || "ALL").trim().toUpperCase();
+  var isAllStudents = !rawTarget || rawTarget === "ALL";
+  var profileSheetId = (data && data.profileSpreadsheetId) || "";
+  var targetProfileId = (profileSheetId && String(profileSheetId).trim().length > 10)
+    ? String(profileSheetId).trim()
+    : getScriptProperty("PROFILE_SPREADSHEET_ID", "");
+
+  var lock = LockService.getScriptLock();
+  var hasLock = false;
+  try {
+    hasLock = lock.tryLock(8000);
+
+    // 1. Persist active portal current_semester in Admin Settings sheet (row 3)
+    if (ss && isAllStudents) {
+      var setSheet = ss.getSheetByName("Settings") || ss.insertSheet("Settings");
+      setSheet.getRange("A3:B3").setValues([["current_semester", semNum]]);
+    }
+
+    // 2. Update Profile Google Sheet columns 17 (Current Semester) & 18 (Current Year)
+    var updatedCount = 0;
+    var profileSheetUpdated = false;
+    if (targetProfileId) {
+      var pSS = SpreadsheetApp.openById(targetProfileId);
+      var pSheet = pSS.getSheets()[0];
+      if (!pSheet) {
+        return { success: false, error: "Profile sheet tab not found." };
+      }
+      var rows = pSheet.getDataRange().getValues();
+      if (isAllStudents) {
+        var studentRows = [];
+        for (var r = 1; r < rows.length; r++) {
+          var rowUsn = String(rows[r][1] || "").trim();
+          if (rowUsn) {
+            studentRows.push(r + 1);
+          }
+        }
+        if (studentRows.length > 0) {
+          var firstRow = studentRows[0];
+          var lastRow = studentRows[studentRows.length - 1];
+          // Fast batch write if contiguous (no gaps); otherwise update matching rows
+          if (lastRow - firstRow + 1 === studentRows.length) {
+            var batchVals = [];
+            for (var k = 0; k < studentRows.length; k++) {
+              batchVals.push([semNum, yearNum]);
+            }
+            pSheet.getRange(firstRow, 17, studentRows.length, 2).setValues(batchVals);
+          } else {
+            for (var idx = 0; idx < studentRows.length; idx++) {
+              pSheet.getRange(studentRows[idx], 17, 1, 2).setValues([[semNum, yearNum]]);
+            }
+          }
+          updatedCount = studentRows.length;
+          profileSheetUpdated = true;
+        }
+      } else {
+        var matchedRow = -1;
+        for (var sr = 1; sr < rows.length; sr++) {
+          var cleanRowUsn = String(rows[sr][1] || "").trim().toUpperCase();
+          if (cleanRowUsn === rawTarget) {
+            matchedRow = sr + 1;
+            break;
+          }
+        }
+        if (matchedRow === -1) {
+          return { success: false, error: "Student USN " + rawTarget + " not found in Profile sheet." };
+        }
+        pSheet.getRange(matchedRow, 17, 1, 2).setValues([[semNum, yearNum]]);
+        updatedCount = 1;
+        profileSheetUpdated = true;
+      }
+    }
+
+    SpreadsheetApp.flush();
+    return {
+      success: true,
+      semester: semNum,
+      year: yearNum,
+      scope: isAllStudents ? "ALL" : rawTarget,
+      updatedCount: updatedCount,
+      profileSheetUpdated: profileSheetUpdated
+    };
+  } catch (err) {
+    return { success: false, error: err.toString() };
+  } finally {
+    if (hasLock) {
+      try { lock.releaseLock(); } catch (e) {}
+    }
+  }
+}
+
+
+// ----------------------------------------------------
+// ASSIGNMENTS & DEADLINES HELPERS (1 Tab per Semester: Sem-1 .. Sem-8)
+// ----------------------------------------------------
+function getAssignmentsSpreadsheet(customId) {
+  var id = (customId && String(customId).trim()) || getScriptProperty("ASSIGNMENTS_SPREADSHEET_ID", "");
+  if (id && id.length > 10) {
+    try {
+      return SpreadsheetApp.openById(id);
+    } catch (err) {
+      Logger.log("openById assignments failed: " + err);
+    }
+  }
+  return getAdminSpreadsheet("");
+}
+
+function getAssignmentsTab(ss, semester, createIfMissing) {
+  if (!ss) return null;
+  var semNum = Math.min(8, Math.max(1, parseInt(String(semester || 3), 10) || 3));
+  var preferredName = "Sem-" + semNum;
+  var candidates = [
+    preferredName,
+    "Sem " + semNum,
+    "Semester " + semNum,
+    "Semester-" + semNum,
+    "Sem" + semNum
+  ];
+  for (var i = 0; i < candidates.length; i++) {
+    var exact = ss.getSheetByName(candidates[i]);
+    if (exact) return exact;
+  }
+  var allSheets = ss.getSheets();
+  var targetNorm = "sem" + semNum;
+  var altNorm = "semester" + semNum;
+  for (var j = 0; j < allSheets.length; j++) {
+    var norm = String(allSheets[j].getName() || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (norm === targetNorm || norm === altNorm) {
+      return allSheets[j];
+    }
+  }
+  if (!createIfMissing) return null;
+  var created = ss.insertSheet(preferredName);
+  created.appendRow(["ID", "Name", "Deadline", "Subject", "Details", "Document"]);
+  try {
+    var hr = created.getRange(1, 1, 1, 6);
+    hr.setFontWeight("bold");
+    hr.setBackground("#F3E8FF");
+    created.setFrozenRows(1);
+  } catch (e) {}
+  return created;
+}
+
+function getAssignmentsFromSheet(customId, semester) {
+  var semNum = Math.min(8, Math.max(1, parseInt(String(semester || 3), 10) || 3));
+  var ss = getAssignmentsSpreadsheet(customId);
+  if (!ss) {
+    return { success: false, semester: semNum, assignments: [], error: "Could not open Assignments spreadsheet" };
+  }
+  var tab = getAssignmentsTab(ss, semNum, false);
+  if (!tab) {
+    return { success: true, semester: semNum, tabName: "Sem-" + semNum, assignments: [] };
+  }
+  var rows = tab.getDataRange().getValues();
+  if (!rows || rows.length < 2) {
+    return { success: true, semester: semNum, tabName: tab.getName(), assignments: [] };
+  }
+  var header = rows[0].map(function (h) {
+    return String(h || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  });
+  var findCol = function (aliases, fallbackIdx) {
+    for (var k = 0; k < aliases.length; k++) {
+      for (var c = 0; c < header.length; c++) {
+        if (header[c].indexOf(aliases[k]) !== -1) return c;
+      }
+    }
+    return fallbackIdx;
+  };
+  var hasIdCol = header.some(function (h) { return h === "id" || h.indexOf("assignmentid") !== -1; });
+  var idCol = hasIdCol ? findCol(["assignmentid", "id"], 0) : -1;
+  var nameCol = findCol(["assignmentname", "assignment", "name", "title"], hasIdCol ? 1 : 0);
+  var deadlineCol = findCol(["deadline", "duedate", "due", "submission", "date"], hasIdCol ? 2 : 1);
+  var subjectCol = findCol(["subject", "course", "paper"], hasIdCol ? 3 : 2);
+  var detailsCol = findCol(["details", "description", "desc", "instructions", "notes"], hasIdCol ? 4 : 3);
+  var docCol = findCol(["document", "doc", "semesterdata", "redirect", "link", "file"], hasIdCol ? 5 : 4);
+
+  var assignments = [];
+  for (var i = 1; i < rows.length; i++) {
+    var r = rows[i];
+    if (!r) continue;
+    var nameVal = String(r[nameCol] || "").trim();
+    var subjVal = String(r[subjectCol] || "").trim();
+    if (!nameVal && !subjVal) continue;
+    var rawDeadline = r[deadlineCol] instanceof Date
+      ? Utilities.formatDate(r[deadlineCol], Session.getScriptTimeZone() || "Asia/Kolkata", "yyyy-MM-dd")
+      : String(r[deadlineCol] || "").trim();
+
+    assignments.push({
+      id: (idCol >= 0 && r[idCol]) ? String(r[idCol]).trim() : ("asgn-s" + semNum + "-" + i),
+      semester: semNum,
+      name: nameVal,
+      deadline: rawDeadline,
+      subject: subjVal,
+      details: detailsCol >= 0 ? String(r[detailsCol] || "").trim() : "",
+      documentRef: docCol >= 0 ? String(r[docCol] || "").trim() : ""
+    });
+  }
+  return { success: true, semester: semNum, tabName: tab.getName(), assignments: assignments };
+}
+
+function saveAssignmentsToSheet(customId, semester, assignmentList) {
+  var semNum = Math.min(8, Math.max(1, parseInt(String(semester || 3), 10) || 3));
+  var ss = getAssignmentsSpreadsheet(customId);
+  if (!ss) {
+    return { success: false, error: "Could not open Assignments spreadsheet" };
+  }
+  var lock = LockService.getScriptLock();
+  var hasLock = false;
+  try {
+    hasLock = lock.tryLock(8000);
+    var tab = getAssignmentsTab(ss, semNum, true);
+    var header = ["ID", "Name", "Deadline", "Subject", "Details", "Document"];
+    var rows = [header];
+    var list = Array.isArray(assignmentList) ? assignmentList : [];
+    for (var i = 0; i < list.length; i++) {
+      var item = list[i];
+      if (!item || (!item.name && !item.subject)) continue;
+      rows.push([
+        String(item.id || ("asgn-s" + semNum + "-" + Date.now() + "-" + i)),
+        String(item.name || "").trim(),
+        String(item.deadline || "").trim(),
+        String(item.subject || "").trim(),
+        String(item.details || "").trim(),
+        String(item.documentRef || item.document || "").trim()
+      ]);
+    }
+    tab.clearContents();
+    tab.getRange(1, 1, rows.length, header.length).setValues(rows);
+    if (rows.length > 1) {
+      try {
+        tab.getRange(2, 3, rows.length - 1, 1).setNumberFormat("@");
+      } catch (e) {}
+    }
+    try {
+      var hr = tab.getRange(1, 1, 1, header.length);
+      hr.setFontWeight("bold");
+      hr.setBackground("#F3E8FF");
+      tab.setFrozenRows(1);
+    } catch (e) {}
+    SpreadsheetApp.flush();
+    return { success: true, semester: semNum, tabName: tab.getName(), count: rows.length - 1 };
+  } catch (err) {
+    return { success: false, error: err.toString() };
+  } finally {
+    if (hasLock) {
+      try { lock.releaseLock(); } catch (e) {}
+    }
+  }
+}
+
+function setAttendanceSchemeInSheets(ss, data) {
+  if (!ss) return { success: false, error: "Could not open Admin Spreadsheet" };
+  var raw = String(
+    (data && (data.format || data.attendance_format || data.mode || data.attendance_sheet_mode)) || "TLN"
+  ).trim().toLowerCase();
+
+  var formatLabel = "TLN";
+  if (raw === "tl" || raw === "2" || raw === "subject_total") {
+    formatLabel = "TL";
+  } else if (raw === "t" || raw === "3" || raw === "total_only") {
+    formatLabel = "T";
+  }
+
+  var lock = LockService.getScriptLock();
+  var hasLock = false;
+  try {
+    hasLock = lock.tryLock(8000);
+    var setSheet = ss.getSheetByName("Settings") || ss.insertSheet("Settings");
+    var existingRows = setSheet.getDataRange().getValues();
+    var targetRow = 0;
+    for (var i = 0; i < existingRows.length; i++) {
+      var k = String((existingRows[i] && existingRows[i][0]) || "").trim().toLowerCase();
+      if (k === "attendance_format" || k === "attendance_sheet_mode") {
+        targetRow = i + 1;
+        break;
+      }
+    }
+    if (!targetRow) {
+      targetRow = Math.max(4, existingRows.length + 1);
+    }
+
+    setSheet.getRange(targetRow, 1, 1, 2).setValues([["attendance_format", formatLabel]]);
+    SpreadsheetApp.flush();
+    return { success: true, attendance_format: formatLabel, mode: formatLabel };
+  } catch (err) {
+    return { success: false, error: err.toString() };
+  } finally {
+    if (hasLock) {
+      try { lock.releaseLock(); } catch (e) {}
+    }
+  }
+}
+
+
+// ----------------------------------------------------
+// ASSIGNMENTS & DEADLINES HELPERS (1 Tab per Semester: Sem-1 .. Sem-8)
+// ----------------------------------------------------
+function getAssignmentsSpreadsheet(customId) {
+  var id = (customId && String(customId).trim()) || getScriptProperty("ASSIGNMENTS_SPREADSHEET_ID", "");
+  if (id && id.length > 10) {
+    try {
+      return SpreadsheetApp.openById(id);
+    } catch (err) {
+      Logger.log("openById assignments failed: " + err);
+    }
+  }
+  return getAdminSpreadsheet("");
+}
+
+function getAssignmentsTab(ss, semester, createIfMissing) {
+  if (!ss) return null;
+  var semNum = Math.min(8, Math.max(1, parseInt(String(semester || 3), 10) || 3));
+  var preferredName = "Sem-" + semNum;
+  var candidates = [
+    preferredName,
+    "Sem " + semNum,
+    "Semester " + semNum,
+    "Semester-" + semNum,
+    "Sem" + semNum
+  ];
+  for (var i = 0; i < candidates.length; i++) {
+    var exact = ss.getSheetByName(candidates[i]);
+    if (exact) return exact;
+  }
+  var allSheets = ss.getSheets();
+  var targetNorm = "sem" + semNum;
+  var altNorm = "semester" + semNum;
+  for (var j = 0; j < allSheets.length; j++) {
+    var norm = String(allSheets[j].getName() || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (norm === targetNorm || norm === altNorm) {
+      return allSheets[j];
+    }
+  }
+  if (!createIfMissing) return null;
+  var created = ss.insertSheet(preferredName);
+  created.appendRow(["ID", "Name", "Deadline", "Subject", "Details", "Document"]);
+  try {
+    var hr = created.getRange(1, 1, 1, 6);
+    hr.setFontWeight("bold");
+    hr.setBackground("#F3E8FF");
+    created.setFrozenRows(1);
+  } catch (e) {}
+  return created;
+}
+
+function getAssignmentsFromSheet(customId, semester) {
+  var semNum = Math.min(8, Math.max(1, parseInt(String(semester || 3), 10) || 3));
+  var ss = getAssignmentsSpreadsheet(customId);
+  if (!ss) {
+    return { success: false, semester: semNum, assignments: [], error: "Could not open Assignments spreadsheet" };
+  }
+  var tab = getAssignmentsTab(ss, semNum, false);
+  if (!tab) {
+    return { success: true, semester: semNum, tabName: "Sem-" + semNum, assignments: [] };
+  }
+  var rows = tab.getDataRange().getValues();
+  if (!rows || rows.length < 2) {
+    return { success: true, semester: semNum, tabName: tab.getName(), assignments: [] };
+  }
+  var header = rows[0].map(function (h) {
+    return String(h || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  });
+  var findCol = function (aliases, fallbackIdx) {
+    for (var k = 0; k < aliases.length; k++) {
+      for (var c = 0; c < header.length; c++) {
+        if (header[c].indexOf(aliases[k]) !== -1) return c;
+      }
+    }
+    return fallbackIdx;
+  };
+  var hasIdCol = header.some(function (h) { return h === "id" || h.indexOf("assignmentid") !== -1; });
+  var idCol = hasIdCol ? findCol(["assignmentid", "id"], 0) : -1;
+  var nameCol = findCol(["assignmentname", "assignment", "name", "title"], hasIdCol ? 1 : 0);
+  var deadlineCol = findCol(["deadline", "duedate", "due", "submission", "date"], hasIdCol ? 2 : 1);
+  var subjectCol = findCol(["subject", "course", "paper"], hasIdCol ? 3 : 2);
+  var detailsCol = findCol(["details", "description", "desc", "instructions", "notes"], hasIdCol ? 4 : 3);
+  var docCol = findCol(["document", "doc", "semesterdata", "redirect", "link", "file"], hasIdCol ? 5 : 4);
+
+  var assignments = [];
+  for (var i = 1; i < rows.length; i++) {
+    var r = rows[i];
+    if (!r) continue;
+    var nameVal = String(r[nameCol] || "").trim();
+    var subjVal = String(r[subjectCol] || "").trim();
+    if (!nameVal && !subjVal) continue;
+    var rawDeadline = r[deadlineCol] instanceof Date
+      ? Utilities.formatDate(r[deadlineCol], Session.getScriptTimeZone() || "Asia/Kolkata", "yyyy-MM-dd")
+      : String(r[deadlineCol] || "").trim();
+
+    assignments.push({
+      id: (idCol >= 0 && r[idCol]) ? String(r[idCol]).trim() : ("asgn-s" + semNum + "-" + i),
+      semester: semNum,
+      name: nameVal,
+      deadline: rawDeadline,
+      subject: subjVal,
+      details: detailsCol >= 0 ? String(r[detailsCol] || "").trim() : "",
+      documentRef: docCol >= 0 ? String(r[docCol] || "").trim() : ""
+    });
+  }
+  return { success: true, semester: semNum, tabName: tab.getName(), assignments: assignments };
+}
+
+function saveAssignmentsToSheet(customId, semester, assignmentList) {
+  var semNum = Math.min(8, Math.max(1, parseInt(String(semester || 3), 10) || 3));
+  var ss = getAssignmentsSpreadsheet(customId);
+  if (!ss) {
+    return { success: false, error: "Could not open Assignments spreadsheet" };
+  }
+  var lock = LockService.getScriptLock();
+  var hasLock = false;
+  try {
+    hasLock = lock.tryLock(8000);
+    var tab = getAssignmentsTab(ss, semNum, true);
+    var header = ["ID", "Name", "Deadline", "Subject", "Details", "Document"];
+    var rows = [header];
+    var list = Array.isArray(assignmentList) ? assignmentList : [];
+    for (var i = 0; i < list.length; i++) {
+      var item = list[i];
+      if (!item || (!item.name && !item.subject)) continue;
+      rows.push([
+        String(item.id || ("asgn-s" + semNum + "-" + Date.now() + "-" + i)),
+        String(item.name || "").trim(),
+        String(item.deadline || "").trim(),
+        String(item.subject || "").trim(),
+        String(item.details || "").trim(),
+        String(item.documentRef || item.document || "").trim()
+      ]);
+    }
+    tab.clearContents();
+    tab.getRange(1, 1, rows.length, header.length).setValues(rows);
+    if (rows.length > 1) {
+      try {
+        tab.getRange(2, 3, rows.length - 1, 1).setNumberFormat("@");
+      } catch (e) {}
+    }
+    try {
+      var hr = tab.getRange(1, 1, 1, header.length);
+      hr.setFontWeight("bold");
+      hr.setBackground("#F3E8FF");
+      tab.setFrozenRows(1);
+    } catch (e) {}
+    SpreadsheetApp.flush();
+    return { success: true, semester: semNum, tabName: tab.getName(), count: rows.length - 1 };
+  } catch (err) {
+    return { success: false, error: err.toString() };
+  } finally {
+    if (hasLock) {
+      try { lock.releaseLock(); } catch (e) {}
+    }
+  }
+}
+
+function setScheduleStatusInSheets(ss, data) {
+  if (!ss) return { success: false, error: "Could not open Admin Spreadsheet" };
+  var rawMode = String((data && (data.schedule_mode || data.mode)) || "auto").trim().toLowerCase();
+  var mode = (rawMode === "holiday" || rawMode === "break") ? rawMode : "auto";
+  var holidayDate = String((data && (data.schedule_holiday_date !== undefined ? data.schedule_holiday_date : data.holidayDate)) || "").trim();
+  var resumeDate = String((data && (data.schedule_resume_date !== undefined ? data.schedule_resume_date : data.resumeDate)) || "").trim();
+  var reason = String((data && (data.schedule_reason !== undefined ? data.schedule_reason : data.reason)) || "").trim();
+
+  var pairs = [
+    ["schedule_mode", mode],
+    ["schedule_holiday_date", holidayDate],
+    ["schedule_resume_date", resumeDate],
+    ["schedule_reason", reason]
+  ];
+
+  var lock = LockService.getScriptLock();
+  var hasLock = false;
+  try {
+    hasLock = lock.tryLock(8000);
+    var setSheet = ss.getSheetByName("Settings") || ss.insertSheet("Settings");
+    var existingRows = setSheet.getDataRange().getValues();
+    var rowByKey = {};
+    for (var i = 0; i < existingRows.length; i++) {
+      var k = String((existingRows[i] && existingRows[i][0]) || "").trim().toLowerCase();
+      if (k) rowByKey[k] = i + 1;
+    }
+
+    var nextAppendRow = Math.max(5, existingRows.length + 1);
+    for (var p = 0; p < pairs.length; p++) {
+      var key = pairs[p][0];
+      var val = pairs[p][1];
+      var targetRow = rowByKey[key];
+      if (!targetRow) {
+        targetRow = nextAppendRow++;
+      }
+      setSheet.getRange(targetRow, 1, 1, 2).setValues([[key, val]]);
+    }
+
+    SpreadsheetApp.flush();
+    return {
+      success: true,
+      schedule_mode: mode,
+      schedule_holiday_date: holidayDate,
+      schedule_resume_date: resumeDate,
+      schedule_reason: reason
+    };
+  } catch (err) {
+    return { success: false, error: err.toString() };
+  } finally {
+    if (hasLock) {
+      try { lock.releaseLock(); } catch (e) {}
+    }
+  }
+}
+
+
+// ----------------------------------------------------
+// ASSIGNMENTS & DEADLINES HELPERS (1 Tab per Semester: Sem-1 .. Sem-8)
+// ----------------------------------------------------
+function getAssignmentsSpreadsheet(customId) {
+  var id = (customId && String(customId).trim()) || getScriptProperty("ASSIGNMENTS_SPREADSHEET_ID", "");
+  if (id && id.length > 10) {
+    try {
+      return SpreadsheetApp.openById(id);
+    } catch (err) {
+      Logger.log("openById assignments failed: " + err);
+    }
+  }
+  return getAdminSpreadsheet("");
+}
+
+function getAssignmentsTab(ss, semester, createIfMissing) {
+  if (!ss) return null;
+  var semNum = Math.min(8, Math.max(1, parseInt(String(semester || 3), 10) || 3));
+  var preferredName = "Sem-" + semNum;
+  var candidates = [
+    preferredName,
+    "Sem " + semNum,
+    "Semester " + semNum,
+    "Semester-" + semNum,
+    "Sem" + semNum
+  ];
+  for (var i = 0; i < candidates.length; i++) {
+    var exact = ss.getSheetByName(candidates[i]);
+    if (exact) return exact;
+  }
+  var allSheets = ss.getSheets();
+  var targetNorm = "sem" + semNum;
+  var altNorm = "semester" + semNum;
+  for (var j = 0; j < allSheets.length; j++) {
+    var norm = String(allSheets[j].getName() || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (norm === targetNorm || norm === altNorm) {
+      return allSheets[j];
+    }
+  }
+  if (!createIfMissing) return null;
+  var created = ss.insertSheet(preferredName);
+  created.appendRow(["ID", "Name", "Deadline", "Subject", "Details", "Document"]);
+  try {
+    var hr = created.getRange(1, 1, 1, 6);
+    hr.setFontWeight("bold");
+    hr.setBackground("#F3E8FF");
+    created.setFrozenRows(1);
+  } catch (e) {}
+  return created;
+}
+
+function getAssignmentsFromSheet(customId, semester) {
+  var semNum = Math.min(8, Math.max(1, parseInt(String(semester || 3), 10) || 3));
+  var ss = getAssignmentsSpreadsheet(customId);
+  if (!ss) {
+    return { success: false, semester: semNum, assignments: [], error: "Could not open Assignments spreadsheet" };
+  }
+  var tab = getAssignmentsTab(ss, semNum, false);
+  if (!tab) {
+    return { success: true, semester: semNum, tabName: "Sem-" + semNum, assignments: [] };
+  }
+  var rows = tab.getDataRange().getValues();
+  if (!rows || rows.length < 2) {
+    return { success: true, semester: semNum, tabName: tab.getName(), assignments: [] };
+  }
+  var header = rows[0].map(function (h) {
+    return String(h || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  });
+  var findCol = function (aliases, fallbackIdx) {
+    for (var k = 0; k < aliases.length; k++) {
+      for (var c = 0; c < header.length; c++) {
+        if (header[c].indexOf(aliases[k]) !== -1) return c;
+      }
+    }
+    return fallbackIdx;
+  };
+  var hasIdCol = header.some(function (h) { return h === "id" || h.indexOf("assignmentid") !== -1; });
+  var idCol = hasIdCol ? findCol(["assignmentid", "id"], 0) : -1;
+  var nameCol = findCol(["assignmentname", "assignment", "name", "title"], hasIdCol ? 1 : 0);
+  var deadlineCol = findCol(["deadline", "duedate", "due", "submission", "date"], hasIdCol ? 2 : 1);
+  var subjectCol = findCol(["subject", "course", "paper"], hasIdCol ? 3 : 2);
+  var detailsCol = findCol(["details", "description", "desc", "instructions", "notes"], hasIdCol ? 4 : 3);
+  var docCol = findCol(["document", "doc", "semesterdata", "redirect", "link", "file"], hasIdCol ? 5 : 4);
+
+  var assignments = [];
+  for (var i = 1; i < rows.length; i++) {
+    var r = rows[i];
+    if (!r) continue;
+    var nameVal = String(r[nameCol] || "").trim();
+    var subjVal = String(r[subjectCol] || "").trim();
+    if (!nameVal && !subjVal) continue;
+    var rawDeadline = r[deadlineCol] instanceof Date
+      ? Utilities.formatDate(r[deadlineCol], Session.getScriptTimeZone() || "Asia/Kolkata", "yyyy-MM-dd")
+      : String(r[deadlineCol] || "").trim();
+
+    assignments.push({
+      id: (idCol >= 0 && r[idCol]) ? String(r[idCol]).trim() : ("asgn-s" + semNum + "-" + i),
+      semester: semNum,
+      name: nameVal,
+      deadline: rawDeadline,
+      subject: subjVal,
+      details: detailsCol >= 0 ? String(r[detailsCol] || "").trim() : "",
+      documentRef: docCol >= 0 ? String(r[docCol] || "").trim() : ""
+    });
+  }
+  return { success: true, semester: semNum, tabName: tab.getName(), assignments: assignments };
+}
+
+function saveAssignmentsToSheet(customId, semester, assignmentList) {
+  var semNum = Math.min(8, Math.max(1, parseInt(String(semester || 3), 10) || 3));
+  var ss = getAssignmentsSpreadsheet(customId);
+  if (!ss) {
+    return { success: false, error: "Could not open Assignments spreadsheet" };
+  }
+  var lock = LockService.getScriptLock();
+  var hasLock = false;
+  try {
+    hasLock = lock.tryLock(8000);
+    var tab = getAssignmentsTab(ss, semNum, true);
+    var header = ["ID", "Name", "Deadline", "Subject", "Details", "Document"];
+    var rows = [header];
+    var list = Array.isArray(assignmentList) ? assignmentList : [];
+    for (var i = 0; i < list.length; i++) {
+      var item = list[i];
+      if (!item || (!item.name && !item.subject)) continue;
+      rows.push([
+        String(item.id || ("asgn-s" + semNum + "-" + Date.now() + "-" + i)),
+        String(item.name || "").trim(),
+        String(item.deadline || "").trim(),
+        String(item.subject || "").trim(),
+        String(item.details || "").trim(),
+        String(item.documentRef || item.document || "").trim()
+      ]);
+    }
+    tab.clearContents();
+    tab.getRange(1, 1, rows.length, header.length).setValues(rows);
+    if (rows.length > 1) {
+      try {
+        tab.getRange(2, 3, rows.length - 1, 1).setNumberFormat("@");
+      } catch (e) {}
+    }
+    try {
+      var hr = tab.getRange(1, 1, 1, header.length);
+      hr.setFontWeight("bold");
+      hr.setBackground("#F3E8FF");
+      tab.setFrozenRows(1);
+    } catch (e) {}
+    SpreadsheetApp.flush();
+    return { success: true, semester: semNum, tabName: tab.getName(), count: rows.length - 1 };
+  } catch (err) {
+    return { success: false, error: err.toString() };
+  } finally {
+    if (hasLock) {
+      try { lock.releaseLock(); } catch (e) {}
+    }
+  }
+}
+
+function updateChangeRequestInSheet(ss, data) {
+  if (!ss) return { success: false, error: "Could not open Admin Spreadsheet" };
+  var targetId = String((data && data.id) || "").trim();
+  if (!targetId) return { success: false, error: "Change request ID is required" };
+
+  var nextStatus = String((data && data.status) || "").trim().toUpperCase();
+  if (nextStatus !== "APPROVED" && nextStatus !== "REJECTED") {
+    nextStatus = data && data.action === "REJECT_CHANGE_REQUEST" ? "REJECTED" : "APPROVED";
+  }
+  var adminNote = String((data && data.admin_note) || "").trim();
+  var profileSheetId = (data && data.profileSpreadsheetId) || "";
+  var semesterSheetId = (data && data.semesterSpreadsheetId) || "";
+
+  var lock = LockService.getScriptLock();
+  var hasLock = false;
+  try {
+    hasLock = lock.tryLock(8000);
+    var reqSheet = getChangeRequestsSheet(ss, false);
+    if (!reqSheet) {
+      return { success: false, error: "ChangeRequests sheet not found" };
+    }
+    var rows = reqSheet.getDataRange().getValues();
+    var matchedRow = -1;
+    var rowData = null;
+    for (var i = 1; i < rows.length; i++) {
+      if (String(rows[i][0] || "").trim() === targetId) {
+        matchedRow = i + 1;
+        rowData = rows[i];
+        break;
+      }
+    }
+    if (matchedRow === -1 || !rowData) {
+      return { success: false, error: "Change request row not found" };
+    }
+
+    var reqUsn = String((data && data.student_usn) || rowData[2] || "").trim();
+    var reqField = String((data && data.field_name) || rowData[4] || "").trim();
+    var reqNewVal = (data && data.new_value !== undefined) ? String(data.new_value) : String(rowData[6] || "");
+
+    var parsedMarks = parseMarksRequestField(reqField);
+    var syncResult = { updated: false, reason: "Rejected" };
+
+    if (nextStatus === "APPROVED") {
+      if (parsedMarks) {
+        syncResult = applyMarksChangeToSheet(semesterSheetId, reqUsn, reqField, reqNewVal);
+        if (!syncResult.updated) {
+          return {
+            success: false,
+            error: "Could not update Semester Marks sheet: " + (syncResult.reason || "Unknown error")
+          };
+        }
+      } else {
+        syncResult = applyProfileChangeToSheet(profileSheetId, reqUsn, reqField, reqNewVal);
+        if (getProfileColumnForFieldName(reqField) > 0 && !syncResult.updated) {
+          return {
+            success: false,
+            error: "Could not update Profile sheet: " + (syncResult.reason || "Unknown error")
+          };
+        }
+      }
+    }
+
+    reqSheet.getRange(matchedRow, 9).setValue(nextStatus);
+    if (adminNote) {
+      reqSheet.getRange(matchedRow, 10).setValue(adminNote);
+    }
+    SpreadsheetApp.flush();
+
+    return {
+      success: true,
+      id: targetId,
+      status: nextStatus,
+      admin_note: adminNote,
+      sheetUpdated: syncResult.updated === true,
+      profileUpdated: !parsedMarks && syncResult.updated === true,
+      marksUpdated: Boolean(parsedMarks && syncResult.updated === true),
+      semester: parsedMarks ? parsedMarks.semester : undefined,
+      sheetName: syncResult.sheetName || undefined
+    };
+  } catch (err) {
+    return { success: false, error: err.toString() };
+  } finally {
+    if (hasLock) {
+      try { lock.releaseLock(); } catch (e) {}
+    }
+  }
+}
+
+
+// ----------------------------------------------------
+// ASSIGNMENTS & DEADLINES HELPERS (1 Tab per Semester: Sem-1 .. Sem-8)
+// ----------------------------------------------------
+function getAssignmentsSpreadsheet(customId) {
+  var id = (customId && String(customId).trim()) || getScriptProperty("ASSIGNMENTS_SPREADSHEET_ID", "");
+  if (id && id.length > 10) {
+    try {
+      return SpreadsheetApp.openById(id);
+    } catch (err) {
+      Logger.log("openById assignments failed: " + err);
+    }
+  }
+  return getAdminSpreadsheet("");
+}
+
+function getAssignmentsTab(ss, semester, createIfMissing) {
+  if (!ss) return null;
+  var semNum = Math.min(8, Math.max(1, parseInt(String(semester || 3), 10) || 3));
+  var preferredName = "Sem-" + semNum;
+  var candidates = [
+    preferredName,
+    "Sem " + semNum,
+    "Semester " + semNum,
+    "Semester-" + semNum,
+    "Sem" + semNum
+  ];
+  for (var i = 0; i < candidates.length; i++) {
+    var exact = ss.getSheetByName(candidates[i]);
+    if (exact) return exact;
+  }
+  var allSheets = ss.getSheets();
+  var targetNorm = "sem" + semNum;
+  var altNorm = "semester" + semNum;
+  for (var j = 0; j < allSheets.length; j++) {
+    var norm = String(allSheets[j].getName() || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (norm === targetNorm || norm === altNorm) {
+      return allSheets[j];
+    }
+  }
+  if (!createIfMissing) return null;
+  var created = ss.insertSheet(preferredName);
+  created.appendRow(["ID", "Name", "Deadline", "Subject", "Details", "Document"]);
+  try {
+    var hr = created.getRange(1, 1, 1, 6);
+    hr.setFontWeight("bold");
+    hr.setBackground("#F3E8FF");
+    created.setFrozenRows(1);
+  } catch (e) {}
+  return created;
+}
+
+function getAssignmentsFromSheet(customId, semester) {
+  var semNum = Math.min(8, Math.max(1, parseInt(String(semester || 3), 10) || 3));
+  var ss = getAssignmentsSpreadsheet(customId);
+  if (!ss) {
+    return { success: false, semester: semNum, assignments: [], error: "Could not open Assignments spreadsheet" };
+  }
+  var tab = getAssignmentsTab(ss, semNum, false);
+  if (!tab) {
+    return { success: true, semester: semNum, tabName: "Sem-" + semNum, assignments: [] };
+  }
+  var rows = tab.getDataRange().getValues();
+  if (!rows || rows.length < 2) {
+    return { success: true, semester: semNum, tabName: tab.getName(), assignments: [] };
+  }
+  var header = rows[0].map(function (h) {
+    return String(h || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  });
+  var findCol = function (aliases, fallbackIdx) {
+    for (var k = 0; k < aliases.length; k++) {
+      for (var c = 0; c < header.length; c++) {
+        if (header[c].indexOf(aliases[k]) !== -1) return c;
+      }
+    }
+    return fallbackIdx;
+  };
+  var hasIdCol = header.some(function (h) { return h === "id" || h.indexOf("assignmentid") !== -1; });
+  var idCol = hasIdCol ? findCol(["assignmentid", "id"], 0) : -1;
+  var nameCol = findCol(["assignmentname", "assignment", "name", "title"], hasIdCol ? 1 : 0);
+  var deadlineCol = findCol(["deadline", "duedate", "due", "submission", "date"], hasIdCol ? 2 : 1);
+  var subjectCol = findCol(["subject", "course", "paper"], hasIdCol ? 3 : 2);
+  var detailsCol = findCol(["details", "description", "desc", "instructions", "notes"], hasIdCol ? 4 : 3);
+  var docCol = findCol(["document", "doc", "semesterdata", "redirect", "link", "file"], hasIdCol ? 5 : 4);
+
+  var assignments = [];
+  for (var i = 1; i < rows.length; i++) {
+    var r = rows[i];
+    if (!r) continue;
+    var nameVal = String(r[nameCol] || "").trim();
+    var subjVal = String(r[subjectCol] || "").trim();
+    if (!nameVal && !subjVal) continue;
+    var rawDeadline = r[deadlineCol] instanceof Date
+      ? Utilities.formatDate(r[deadlineCol], Session.getScriptTimeZone() || "Asia/Kolkata", "yyyy-MM-dd")
+      : String(r[deadlineCol] || "").trim();
+
+    assignments.push({
+      id: (idCol >= 0 && r[idCol]) ? String(r[idCol]).trim() : ("asgn-s" + semNum + "-" + i),
+      semester: semNum,
+      name: nameVal,
+      deadline: rawDeadline,
+      subject: subjVal,
+      details: detailsCol >= 0 ? String(r[detailsCol] || "").trim() : "",
+      documentRef: docCol >= 0 ? String(r[docCol] || "").trim() : ""
+    });
+  }
+  return { success: true, semester: semNum, tabName: tab.getName(), assignments: assignments };
+}
+
+function saveAssignmentsToSheet(customId, semester, assignmentList) {
+  var semNum = Math.min(8, Math.max(1, parseInt(String(semester || 3), 10) || 3));
+  var ss = getAssignmentsSpreadsheet(customId);
+  if (!ss) {
+    return { success: false, error: "Could not open Assignments spreadsheet" };
+  }
+  var lock = LockService.getScriptLock();
+  var hasLock = false;
+  try {
+    hasLock = lock.tryLock(8000);
+    var tab = getAssignmentsTab(ss, semNum, true);
+    var header = ["ID", "Name", "Deadline", "Subject", "Details", "Document"];
+    var rows = [header];
+    var list = Array.isArray(assignmentList) ? assignmentList : [];
+    for (var i = 0; i < list.length; i++) {
+      var item = list[i];
+      if (!item || (!item.name && !item.subject)) continue;
+      rows.push([
+        String(item.id || ("asgn-s" + semNum + "-" + Date.now() + "-" + i)),
+        String(item.name || "").trim(),
+        String(item.deadline || "").trim(),
+        String(item.subject || "").trim(),
+        String(item.details || "").trim(),
+        String(item.documentRef || item.document || "").trim()
+      ]);
+    }
+    tab.clearContents();
+    tab.getRange(1, 1, rows.length, header.length).setValues(rows);
+    if (rows.length > 1) {
+      try {
+        tab.getRange(2, 3, rows.length - 1, 1).setNumberFormat("@");
+      } catch (e) {}
+    }
+    try {
+      var hr = tab.getRange(1, 1, 1, header.length);
+      hr.setFontWeight("bold");
+      hr.setBackground("#F3E8FF");
+      tab.setFrozenRows(1);
+    } catch (e) {}
+    SpreadsheetApp.flush();
+    return { success: true, semester: semNum, tabName: tab.getName(), count: rows.length - 1 };
+  } catch (err) {
+    return { success: false, error: err.toString() };
+  } finally {
+    if (hasLock) {
+      try { lock.releaseLock(); } catch (e) {}
+    }
+  }
+}
+
+// ----------------------------------------------------
+// ACADEMIC CALENDAR HELPERS (1 Tab per Semester: Sem-1 .. Sem-8)
+// ----------------------------------------------------
+function getAcademicCalendarSpreadsheet(customId) {
+  var id = (customId && String(customId).trim()) || getScriptProperty("ACADEMIC_CALENDAR_SPREADSHEET_ID", "");
+  if (id && id.length > 10) {
+    try {
+      return SpreadsheetApp.openById(id);
+    } catch (err) {
+      Logger.log("openById academic calendar failed: " + err);
+    }
+  }
+  return getAdminSpreadsheet("");
+}
+
+function getAcademicCalendarTab(ss, semester, createIfMissing) {
+  if (!ss) return null;
+  var semNum = Math.min(8, Math.max(1, parseInt(String(semester || 3), 10) || 3));
+  var preferredName = "Sem-" + semNum;
+  var candidates = [
+    preferredName,
+    "Sem " + semNum,
+    "Semester " + semNum,
+    "Semester-" + semNum,
+    "Sem" + semNum
+  ];
+  for (var i = 0; i < candidates.length; i++) {
+    var exact = ss.getSheetByName(candidates[i]);
+    if (exact) return exact;
+  }
+  var allSheets = ss.getSheets();
+  var targetNorm = ("sem" + semNum);
+  var altNorm = ("semester" + semNum);
+  for (var j = 0; j < allSheets.length; j++) {
+    var norm = String(allSheets[j].getName() || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (norm === targetNorm || norm === altNorm) {
+      return allSheets[j];
+    }
+  }
+  if (!createIfMissing) return null;
+  var created = ss.insertSheet(preferredName);
+  created.appendRow(["ID", "Date", "End Date", "Title", "Category", "Description"]);
+  try {
+    var hr = created.getRange(1, 1, 1, 6);
+    hr.setFontWeight("bold");
+    hr.setBackground("#F3E8FF");
+    created.setFrozenRows(1);
+  } catch (e) {}
+  return created;
+}
+
+function getAcademicCalendarFromSheet(customId, semester) {
+  var semNum = Math.min(8, Math.max(1, parseInt(String(semester || 3), 10) || 3));
+  var ss = getAcademicCalendarSpreadsheet(customId);
+  if (!ss) {
+    return { success: false, semester: semNum, events: [], error: "Could not open Academic Calendar spreadsheet" };
+  }
+  var tab = getAcademicCalendarTab(ss, semNum, false);
+  if (!tab) {
+    return { success: true, semester: semNum, tabName: "Sem-" + semNum, events: [] };
+  }
+  var rows = tab.getDataRange().getValues();
+  var events = [];
+  for (var i = 1; i < rows.length; i++) {
+    var r = rows[i];
+    if (!r || (!r[1] && !r[3])) continue;
+    var rawStart = r[1] instanceof Date
+      ? Utilities.formatDate(r[1], Session.getScriptTimeZone() || "Asia/Kolkata", "yyyy-MM-dd")
+      : String(r[1] || "").trim();
+    var rawEnd = r[2] instanceof Date
+      ? Utilities.formatDate(r[2], Session.getScriptTimeZone() || "Asia/Kolkata", "yyyy-MM-dd")
+      : String(r[2] || "").trim();
+    events.push({
+      id: String(r[0] || ("cal-s" + semNum + "-" + i)),
+      semester: semNum,
+      date: rawStart,
+      endDate: rawEnd || "",
+      title: String(r[3] || "").trim(),
+      category: String(r[4] || "Academic").trim(),
+      description: String(r[5] || "").trim()
+    });
+  }
+  return { success: true, semester: semNum, tabName: tab.getName(), events: events };
+}
+
+function saveAcademicCalendarToSheet(customId, semester, events) {
+  var semNum = Math.min(8, Math.max(1, parseInt(String(semester || 3), 10) || 3));
+  var ss = getAcademicCalendarSpreadsheet(customId);
+  if (!ss) {
+    return { success: false, error: "Could not open Academic Calendar spreadsheet" };
+  }
+  var lock = LockService.getScriptLock();
+  var hasLock = false;
+  try {
+    hasLock = lock.tryLock(8000);
+    var tab = getAcademicCalendarTab(ss, semNum, true);
+    var header = ["ID", "Date", "End Date", "Title", "Category", "Description"];
+    var rows = [header];
+    var list = Array.isArray(events) ? events : [];
+    for (var i = 0; i < list.length; i++) {
+      var ev = list[i];
+      if (!ev || !ev.title || !ev.date) continue;
+      rows.push([
+        String(ev.id || ("cal-s" + semNum + "-" + Date.now() + "-" + i)),
+        String(ev.date || "").trim(),
+        String(ev.endDate || "").trim(),
+        String(ev.title || "").trim(),
+        String(ev.category || "Academic").trim(),
+        String(ev.description || "").trim()
+      ]);
+    }
+    tab.clearContents();
+    tab.getRange(1, 1, rows.length, header.length).setValues(rows);
+    try {
+      var hr = tab.getRange(1, 1, 1, header.length);
+      hr.setFontWeight("bold");
+      hr.setBackground("#F3E8FF");
+      tab.setFrozenRows(1);
+    } catch (e) {}
+    SpreadsheetApp.flush();
+    return {
+      success: true,
+      semester: semNum,
+      tabName: tab.getName(),
+      count: rows.length - 1
+    };
+  } catch (err) {
+    return { success: false, error: err.toString() };
+  } finally {
+    if (hasLock) {
+      try { lock.releaseLock(); } catch (e) {}
+    }
+  }
+}
+
+
+// ----------------------------------------------------
+// ASSIGNMENTS & DEADLINES HELPERS (1 Tab per Semester: Sem-1 .. Sem-8)
+// ----------------------------------------------------
+function getAssignmentsSpreadsheet(customId) {
+  var id = (customId && String(customId).trim()) || getScriptProperty("ASSIGNMENTS_SPREADSHEET_ID", "");
+  if (id && id.length > 10) {
+    try {
+      return SpreadsheetApp.openById(id);
+    } catch (err) {
+      Logger.log("openById assignments failed: " + err);
+    }
+  }
+  return getAdminSpreadsheet("");
+}
+
+function getAssignmentsTab(ss, semester, createIfMissing) {
+  if (!ss) return null;
+  var semNum = Math.min(8, Math.max(1, parseInt(String(semester || 3), 10) || 3));
+  var preferredName = "Sem-" + semNum;
+  var candidates = [
+    preferredName,
+    "Sem " + semNum,
+    "Semester " + semNum,
+    "Semester-" + semNum,
+    "Sem" + semNum
+  ];
+  for (var i = 0; i < candidates.length; i++) {
+    var exact = ss.getSheetByName(candidates[i]);
+    if (exact) return exact;
+  }
+  var allSheets = ss.getSheets();
+  var targetNorm = "sem" + semNum;
+  var altNorm = "semester" + semNum;
+  for (var j = 0; j < allSheets.length; j++) {
+    var norm = String(allSheets[j].getName() || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (norm === targetNorm || norm === altNorm) {
+      return allSheets[j];
+    }
+  }
+  if (!createIfMissing) return null;
+  var created = ss.insertSheet(preferredName);
+  created.appendRow(["ID", "Name", "Deadline", "Subject", "Details", "Document"]);
+  try {
+    var hr = created.getRange(1, 1, 1, 6);
+    hr.setFontWeight("bold");
+    hr.setBackground("#F3E8FF");
+    created.setFrozenRows(1);
+  } catch (e) {}
+  return created;
+}
+
+function getAssignmentsFromSheet(customId, semester) {
+  var semNum = Math.min(8, Math.max(1, parseInt(String(semester || 3), 10) || 3));
+  var ss = getAssignmentsSpreadsheet(customId);
+  if (!ss) {
+    return { success: false, semester: semNum, assignments: [], error: "Could not open Assignments spreadsheet" };
+  }
+  var tab = getAssignmentsTab(ss, semNum, false);
+  if (!tab) {
+    return { success: true, semester: semNum, tabName: "Sem-" + semNum, assignments: [] };
+  }
+  var rows = tab.getDataRange().getValues();
+  if (!rows || rows.length < 2) {
+    return { success: true, semester: semNum, tabName: tab.getName(), assignments: [] };
+  }
+  var header = rows[0].map(function (h) {
+    return String(h || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  });
+  var findCol = function (aliases, fallbackIdx) {
+    for (var k = 0; k < aliases.length; k++) {
+      for (var c = 0; c < header.length; c++) {
+        if (header[c].indexOf(aliases[k]) !== -1) return c;
+      }
+    }
+    return fallbackIdx;
+  };
+  var hasIdCol = header.some(function (h) { return h === "id" || h.indexOf("assignmentid") !== -1; });
+  var idCol = hasIdCol ? findCol(["assignmentid", "id"], 0) : -1;
+  var nameCol = findCol(["assignmentname", "assignment", "name", "title"], hasIdCol ? 1 : 0);
+  var deadlineCol = findCol(["deadline", "duedate", "due", "submission", "date"], hasIdCol ? 2 : 1);
+  var subjectCol = findCol(["subject", "course", "paper"], hasIdCol ? 3 : 2);
+  var detailsCol = findCol(["details", "description", "desc", "instructions", "notes"], hasIdCol ? 4 : 3);
+  var docCol = findCol(["document", "doc", "semesterdata", "redirect", "link", "file"], hasIdCol ? 5 : 4);
+
+  var assignments = [];
+  for (var i = 1; i < rows.length; i++) {
+    var r = rows[i];
+    if (!r) continue;
+    var nameVal = String(r[nameCol] || "").trim();
+    var subjVal = String(r[subjectCol] || "").trim();
+    if (!nameVal && !subjVal) continue;
+    var rawDeadline = r[deadlineCol] instanceof Date
+      ? Utilities.formatDate(r[deadlineCol], Session.getScriptTimeZone() || "Asia/Kolkata", "yyyy-MM-dd")
+      : String(r[deadlineCol] || "").trim();
+
+    assignments.push({
+      id: (idCol >= 0 && r[idCol]) ? String(r[idCol]).trim() : ("asgn-s" + semNum + "-" + i),
+      semester: semNum,
+      name: nameVal,
+      deadline: rawDeadline,
+      subject: subjVal,
+      details: detailsCol >= 0 ? String(r[detailsCol] || "").trim() : "",
+      documentRef: docCol >= 0 ? String(r[docCol] || "").trim() : ""
+    });
+  }
+  return { success: true, semester: semNum, tabName: tab.getName(), assignments: assignments };
+}
+
+function saveAssignmentsToSheet(customId, semester, assignmentList) {
+  var semNum = Math.min(8, Math.max(1, parseInt(String(semester || 3), 10) || 3));
+  var ss = getAssignmentsSpreadsheet(customId);
+  if (!ss) {
+    return { success: false, error: "Could not open Assignments spreadsheet" };
+  }
+  var lock = LockService.getScriptLock();
+  var hasLock = false;
+  try {
+    hasLock = lock.tryLock(8000);
+    var tab = getAssignmentsTab(ss, semNum, true);
+    var header = ["ID", "Name", "Deadline", "Subject", "Details", "Document"];
+    var rows = [header];
+    var list = Array.isArray(assignmentList) ? assignmentList : [];
+    for (var i = 0; i < list.length; i++) {
+      var item = list[i];
+      if (!item || (!item.name && !item.subject)) continue;
+      rows.push([
+        String(item.id || ("asgn-s" + semNum + "-" + Date.now() + "-" + i)),
+        String(item.name || "").trim(),
+        String(item.deadline || "").trim(),
+        String(item.subject || "").trim(),
+        String(item.details || "").trim(),
+        String(item.documentRef || item.document || "").trim()
+      ]);
+    }
+    tab.clearContents();
+    tab.getRange(1, 1, rows.length, header.length).setValues(rows);
+    if (rows.length > 1) {
+      try {
+        tab.getRange(2, 3, rows.length - 1, 1).setNumberFormat("@");
+      } catch (e) {}
+    }
+    try {
+      var hr = tab.getRange(1, 1, 1, header.length);
+      hr.setFontWeight("bold");
+      hr.setBackground("#F3E8FF");
+      tab.setFrozenRows(1);
+    } catch (e) {}
+    SpreadsheetApp.flush();
+    return { success: true, semester: semNum, tabName: tab.getName(), count: rows.length - 1 };
+  } catch (err) {
+    return { success: false, error: err.toString() };
+  } finally {
+    if (hasLock) {
+      try { lock.releaseLock(); } catch (e) {}
+    }
+  }
+}
+
+// ----------------------------------------------------
+// EVENTS & COMPETITIONS HELPERS
+// ----------------------------------------------------
+function getEventsSpreadsheet(customId) {
+  var id = (customId && String(customId).trim()) || getScriptProperty("EVENTS_SPREADSHEET_ID", "");
+  if (id && id.length > 10) {
+    try {
+      return SpreadsheetApp.openById(id);
+    } catch (err) {
+      Logger.log("openById events failed: " + err);
+    }
+  }
+  return getAdminSpreadsheet("");
+}
+
+function getEventsTab(ss, createIfMissing) {
+  if (!ss) return null;
+  var preferred = "Events";
+  var candidates = ["Events", "Events & Competitions", "EventsAndCompetitions", "Competitions"];
+  for (var i = 0; i < candidates.length; i++) {
+    var exact = ss.getSheetByName(candidates[i]);
+    if (exact) return exact;
+  }
+  var sheets = ss.getSheets();
+  if (sheets && sheets.length > 0 && sheets[0]) {
+    var first = sheets[0];
+    if (first.getLastRow() > 0 || !createIfMissing) {
+      return first;
+    }
+  }
+  if (!createIfMissing) return null;
+  var created = ss.insertSheet(preferred);
+  created.appendRow(["ID", "Title", "Date", "Timing", "Description", "Link", "Contact"]);
+  try {
+    var hr = created.getRange(1, 1, 1, 7);
+    hr.setFontWeight("bold");
+    hr.setBackground("#F3E8FF");
+    created.setFrozenRows(1);
+  } catch (e) {}
+  return created;
+}
+
+function getEventsFromSheet(customId) {
+  var ss = getEventsSpreadsheet(customId);
+  if (!ss) {
+    return { success: false, events: [], error: "Could not open Events spreadsheet" };
+  }
+  var tab = getEventsTab(ss, false);
+  if (!tab) {
+    return { success: true, tabName: "Events", events: [] };
+  }
+  var rows = tab.getDataRange().getValues();
+  if (!rows || rows.length < 2) {
+    return { success: true, tabName: tab.getName(), events: [] };
+  }
+  var header = rows[0].map(function (h) {
+    return String(h || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  });
+  var findIdx = function (aliases, defIdx) {
+    for (var k = 0; k < aliases.length; k++) {
+      for (var c = 0; c < header.length; c++) {
+        if (header[c].indexOf(aliases[k]) !== -1) return c;
+      }
+    }
+    return defIdx;
+  };
+  var idCol = findIdx(["id"], 0);
+  var titleCol = findIdx(["title", "event", "name", "competition"], 1);
+  var dateCol = findIdx(["date"], 2);
+  var timeCol = findIdx(["timing", "time"], 3);
+  var descCol = findIdx(["description", "descriptions", "detail", "about"], 4);
+  var linkCol = findIdx(["link", "links", "url", "register"], 5);
+  var contactCol = findIdx(["contact", "phone", "email", "coordinator"], 6);
+
+  var events = [];
+  for (var i = 1; i < rows.length; i++) {
+    var r = rows[i];
+    if (!r || !r[titleCol]) continue;
+    var rawDate = r[dateCol];
+    var dateStr = rawDate instanceof Date
+      ? Utilities.formatDate(rawDate, Session.getScriptTimeZone() || "Asia/Kolkata", "yyyy-MM-dd")
+      : String(rawDate || "").trim();
+    events.push({
+      id: String(r[idCol] || ("evt-" + i)).trim(),
+      title: String(r[titleCol] || "").trim(),
+      date: dateStr,
+      timing: String(r[timeCol] || "").trim(),
+      description: String(r[descCol] || "").trim(),
+      link: String(r[linkCol] || "").trim(),
+      contact: String(r[contactCol] || "").trim()
+    });
+  }
+  return { success: true, tabName: tab.getName(), events: events };
+}
+
+function saveEventsToSheet(customId, events) {
+  var ss = getEventsSpreadsheet(customId);
+  if (!ss) {
+    return { success: false, error: "Could not open Events spreadsheet" };
+  }
+  var lock = LockService.getScriptLock();
+  var hasLock = false;
+  try {
+    hasLock = lock.tryLock(8000);
+    var tab = getEventsTab(ss, true);
+    var header = ["ID", "Title", "Date", "Timing", "Description", "Link", "Contact"];
+    var rows = [header];
+    var list = Array.isArray(events) ? events : [];
+    for (var i = 0; i < list.length; i++) {
+      var ev = list[i];
+      if (!ev || !ev.title) continue;
+      rows.push([
+        String(ev.id || ("evt-" + Date.now() + "-" + i)),
+        String(ev.title || "").trim(),
+        String(ev.date || "").trim(),
+        String(ev.timing || "").trim(),
+        String(ev.description || "").trim(),
+        String(ev.link || "").trim(),
+        String(ev.contact || "").trim()
+      ]);
+    }
+    tab.clearContents();
+    tab.getRange(1, 1, rows.length, header.length).setValues(rows);
+    try {
+      var hr = tab.getRange(1, 1, 1, header.length);
+      hr.setFontWeight("bold");
+      hr.setBackground("#F3E8FF");
+      tab.setFrozenRows(1);
+    } catch (e) {}
+    SpreadsheetApp.flush();
+    return {
+      success: true,
+      tabName: tab.getName(),
+      count: rows.length - 1
+    };
+  } catch (err) {
+    return { success: false, error: err.toString() };
+  } finally {
+    if (hasLock) {
+      try { lock.releaseLock(); } catch (e) {}
+    }
+  }
+}
+
+
+// ----------------------------------------------------
+// ASSIGNMENTS & DEADLINES HELPERS (1 Tab per Semester: Sem-1 .. Sem-8)
+// ----------------------------------------------------
+function getAssignmentsSpreadsheet(customId) {
+  var id = (customId && String(customId).trim()) || getScriptProperty("ASSIGNMENTS_SPREADSHEET_ID", "");
+  if (id && id.length > 10) {
+    try {
+      return SpreadsheetApp.openById(id);
+    } catch (err) {
+      Logger.log("openById assignments failed: " + err);
+    }
+  }
+  return getAdminSpreadsheet("");
+}
+
+function getAssignmentsTab(ss, semester, createIfMissing) {
+  if (!ss) return null;
+  var semNum = Math.min(8, Math.max(1, parseInt(String(semester || 3), 10) || 3));
+  var preferredName = "Sem-" + semNum;
+  var candidates = [
+    preferredName,
+    "Sem " + semNum,
+    "Semester " + semNum,
+    "Semester-" + semNum,
+    "Sem" + semNum
+  ];
+  for (var i = 0; i < candidates.length; i++) {
+    var exact = ss.getSheetByName(candidates[i]);
+    if (exact) return exact;
+  }
+  var allSheets = ss.getSheets();
+  var targetNorm = "sem" + semNum;
+  var altNorm = "semester" + semNum;
+  for (var j = 0; j < allSheets.length; j++) {
+    var norm = String(allSheets[j].getName() || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (norm === targetNorm || norm === altNorm) {
+      return allSheets[j];
+    }
+  }
+  if (!createIfMissing) return null;
+  var created = ss.insertSheet(preferredName);
+  created.appendRow(["ID", "Name", "Deadline", "Subject", "Details", "Document"]);
+  try {
+    var hr = created.getRange(1, 1, 1, 6);
+    hr.setFontWeight("bold");
+    hr.setBackground("#F3E8FF");
+    created.setFrozenRows(1);
+  } catch (e) {}
+  return created;
+}
+
+function getAssignmentsFromSheet(customId, semester) {
+  var semNum = Math.min(8, Math.max(1, parseInt(String(semester || 3), 10) || 3));
+  var ss = getAssignmentsSpreadsheet(customId);
+  if (!ss) {
+    return { success: false, semester: semNum, assignments: [], error: "Could not open Assignments spreadsheet" };
+  }
+  var tab = getAssignmentsTab(ss, semNum, false);
+  if (!tab) {
+    return { success: true, semester: semNum, tabName: "Sem-" + semNum, assignments: [] };
+  }
+  var rows = tab.getDataRange().getValues();
+  if (!rows || rows.length < 2) {
+    return { success: true, semester: semNum, tabName: tab.getName(), assignments: [] };
+  }
+  var header = rows[0].map(function (h) {
+    return String(h || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  });
+  var findCol = function (aliases, fallbackIdx) {
+    for (var k = 0; k < aliases.length; k++) {
+      for (var c = 0; c < header.length; c++) {
+        if (header[c].indexOf(aliases[k]) !== -1) return c;
+      }
+    }
+    return fallbackIdx;
+  };
+  var hasIdCol = header.some(function (h) { return h === "id" || h.indexOf("assignmentid") !== -1; });
+  var idCol = hasIdCol ? findCol(["assignmentid", "id"], 0) : -1;
+  var nameCol = findCol(["assignmentname", "assignment", "name", "title"], hasIdCol ? 1 : 0);
+  var deadlineCol = findCol(["deadline", "duedate", "due", "submission", "date"], hasIdCol ? 2 : 1);
+  var subjectCol = findCol(["subject", "course", "paper"], hasIdCol ? 3 : 2);
+  var detailsCol = findCol(["details", "description", "desc", "instructions", "notes"], hasIdCol ? 4 : 3);
+  var docCol = findCol(["document", "doc", "semesterdata", "redirect", "link", "file"], hasIdCol ? 5 : 4);
+
+  var assignments = [];
+  for (var i = 1; i < rows.length; i++) {
+    var r = rows[i];
+    if (!r) continue;
+    var nameVal = String(r[nameCol] || "").trim();
+    var subjVal = String(r[subjectCol] || "").trim();
+    if (!nameVal && !subjVal) continue;
+    var rawDeadline = r[deadlineCol] instanceof Date
+      ? Utilities.formatDate(r[deadlineCol], Session.getScriptTimeZone() || "Asia/Kolkata", "yyyy-MM-dd")
+      : String(r[deadlineCol] || "").trim();
+
+    assignments.push({
+      id: (idCol >= 0 && r[idCol]) ? String(r[idCol]).trim() : ("asgn-s" + semNum + "-" + i),
+      semester: semNum,
+      name: nameVal,
+      deadline: rawDeadline,
+      subject: subjVal,
+      details: detailsCol >= 0 ? String(r[detailsCol] || "").trim() : "",
+      documentRef: docCol >= 0 ? String(r[docCol] || "").trim() : ""
+    });
+  }
+  return { success: true, semester: semNum, tabName: tab.getName(), assignments: assignments };
+}
+
+function saveAssignmentsToSheet(customId, semester, assignmentList) {
+  var semNum = Math.min(8, Math.max(1, parseInt(String(semester || 3), 10) || 3));
+  var ss = getAssignmentsSpreadsheet(customId);
+  if (!ss) {
+    return { success: false, error: "Could not open Assignments spreadsheet" };
+  }
+  var lock = LockService.getScriptLock();
+  var hasLock = false;
+  try {
+    hasLock = lock.tryLock(8000);
+    var tab = getAssignmentsTab(ss, semNum, true);
+    var header = ["ID", "Name", "Deadline", "Subject", "Details", "Document"];
+    var rows = [header];
+    var list = Array.isArray(assignmentList) ? assignmentList : [];
+    for (var i = 0; i < list.length; i++) {
+      var item = list[i];
+      if (!item || (!item.name && !item.subject)) continue;
+      rows.push([
+        String(item.id || ("asgn-s" + semNum + "-" + Date.now() + "-" + i)),
+        String(item.name || "").trim(),
+        String(item.deadline || "").trim(),
+        String(item.subject || "").trim(),
+        String(item.details || "").trim(),
+        String(item.documentRef || item.document || "").trim()
+      ]);
+    }
+    tab.clearContents();
+    tab.getRange(1, 1, rows.length, header.length).setValues(rows);
+    if (rows.length > 1) {
+      try {
+        tab.getRange(2, 3, rows.length - 1, 1).setNumberFormat("@");
+      } catch (e) {}
+    }
+    try {
+      var hr = tab.getRange(1, 1, 1, header.length);
+      hr.setFontWeight("bold");
+      hr.setBackground("#F3E8FF");
+      tab.setFrozenRows(1);
+    } catch (e) {}
+    SpreadsheetApp.flush();
+    return { success: true, semester: semNum, tabName: tab.getName(), count: rows.length - 1 };
+  } catch (err) {
+    return { success: false, error: err.toString() };
+  } finally {
+    if (hasLock) {
+      try { lock.releaseLock(); } catch (e) {}
+    }
+  }
+}
+
+// ----------------------------------------------------
+// FACULTY DIRECTORY HELPERS (1 Tab per Semester: Sem-1 .. Sem-8)
+// ----------------------------------------------------
+function getFacultyDirectorySpreadsheet(customId) {
+  var id = (customId && String(customId).trim()) || getScriptProperty("FACULTY_DIRECTORY_SPREADSHEET_ID", "");
+  if (id && id.length > 10) {
+    try {
+      return SpreadsheetApp.openById(id);
+    } catch (err) {
+      Logger.log("openById faculty directory failed: " + err);
+    }
+  }
+  return getAdminSpreadsheet("");
+}
+
+function getFacultyDirectoryTab(ss, semester, createIfMissing) {
+  if (!ss) return null;
+  var semNum = Math.min(8, Math.max(1, parseInt(String(semester || 3), 10) || 3));
+  var preferredName = "Sem-" + semNum;
+  var candidates = [
+    preferredName,
+    "Sem " + semNum,
+    "Semester " + semNum,
+    "Semester-" + semNum,
+    "Sem" + semNum
+  ];
+  for (var i = 0; i < candidates.length; i++) {
+    var exact = ss.getSheetByName(candidates[i]);
+    if (exact) return exact;
+  }
+  var allSheets = ss.getSheets();
+  var targetNorm = ("sem" + semNum);
+  var altNorm = ("semester" + semNum);
+  for (var j = 0; j < allSheets.length; j++) {
+    var norm = String(allSheets[j].getName() || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (norm === targetNorm || norm === altNorm) {
+      return allSheets[j];
+    }
+  }
+  if (!createIfMissing) return null;
+  var created = ss.insertSheet(preferredName);
+  created.appendRow(["ID", "Name", "Subject", "Contact Number", "Seating Room", "Batch"]);
+  try {
+    var hr = created.getRange(1, 1, 1, 6);
+    hr.setFontWeight("bold");
+    hr.setBackground("#F3E8FF");
+    created.setFrozenRows(1);
+  } catch (e) {}
+  return created;
+}
+
+function getFacultyDirectoryFromSheet(customId, semester) {
+  var semNum = Math.min(8, Math.max(1, parseInt(String(semester || 3), 10) || 3));
+  var ss = getFacultyDirectorySpreadsheet(customId);
+  if (!ss) {
+    return { success: false, semester: semNum, faculty: [], error: "Could not open Faculty Directory spreadsheet" };
+  }
+  var tab = getFacultyDirectoryTab(ss, semNum, false);
+  if (!tab) {
+    return { success: true, semester: semNum, tabName: "Sem-" + semNum, faculty: [] };
+  }
+  var rows = tab.getDataRange().getValues();
+  if (!rows || rows.length < 2) {
+    return { success: true, semester: semNum, tabName: tab.getName(), faculty: [] };
+  }
+  var header = rows[0].map(function (h) {
+    return String(h || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  });
+  var findCol = function (aliases, fallbackIdx) {
+    for (var k = 0; k < aliases.length; k++) {
+      for (var c = 0; c < header.length; c++) {
+        if (header[c].indexOf(aliases[k]) !== -1) return c;
+      }
+    }
+    return fallbackIdx;
+  };
+  var hasIdCol = header.some(function (h) { return h === "id" || h.indexOf("facultyid") !== -1; });
+  var idCol = hasIdCol ? findCol(["facultyid", "id"], 0) : -1;
+  var nameCol = findCol(["facultyname", "name", "teacher", "professor"], hasIdCol ? 1 : 0);
+  var subjectCol = findCol(["subject", "course", "paper"], hasIdCol ? 2 : 1);
+  var contactCol = findCol(["contact", "phone", "mobile", "number"], hasIdCol ? 3 : 2);
+  var roomCol = findCol(["seatingroom", "seating", "room", "cabin", "office", "location"], hasIdCol ? 4 : 3);
+  var batchCol = findCol(["batch", "section", "division", "class"], hasIdCol ? 5 : 4);
+
+  var faculty = [];
+  for (var i = 1; i < rows.length; i++) {
+    var r = rows[i];
+    if (!r) continue;
+    var nameVal = String(r[nameCol] || "").trim();
+    var subjectVal = String(r[subjectCol] || "").trim();
+    if (!nameVal && !subjectVal) continue;
+    faculty.push({
+      id: (idCol >= 0 && r[idCol]) ? String(r[idCol]).trim() : ("fac-s" + semNum + "-" + i),
+      semester: semNum,
+      name: nameVal,
+      subject: subjectVal,
+      contactNumber: String(r[contactCol] || "").trim(),
+      seatingRoom: String(r[roomCol] || "").trim(),
+      batch: String(r[batchCol] || "").trim()
+    });
+  }
+  return { success: true, semester: semNum, tabName: tab.getName(), faculty: faculty };
+}
+
+function saveFacultyDirectoryToSheet(customId, semester, facultyList) {
+  var semNum = Math.min(8, Math.max(1, parseInt(String(semester || 3), 10) || 3));
+  var ss = getFacultyDirectorySpreadsheet(customId);
+  if (!ss) {
+    return { success: false, error: "Could not open Faculty Directory spreadsheet" };
+  }
+  var lock = LockService.getScriptLock();
+  var hasLock = false;
+  try {
+    hasLock = lock.tryLock(8000);
+    var tab = getFacultyDirectoryTab(ss, semNum, true);
+    var header = ["ID", "Name", "Subject", "Contact Number", "Seating Room", "Batch"];
+    var rows = [header];
+    var list = Array.isArray(facultyList) ? facultyList : [];
+    for (var i = 0; i < list.length; i++) {
+      var item = list[i];
+      if (!item || (!item.name && !item.subject)) continue;
+      rows.push([
+        String(item.id || ("fac-s" + semNum + "-" + Date.now() + "-" + i)),
+        String(item.name || "").trim(),
+        String(item.subject || "").trim(),
+        String(item.contactNumber || "").trim(),
+        String(item.seatingRoom || "").trim(),
+        String(item.batch || "").trim()
+      ]);
+    }
+    tab.clearContents();
+    tab.getRange(1, 1, rows.length, header.length).setValues(rows);
+    // Preserve leading zeros/plus signs in phone numbers
+    if (rows.length > 1) {
+      try {
+        tab.getRange(2, 4, rows.length - 1, 1).setNumberFormat("@");
+      } catch (e) {}
+    }
+    try {
+      var hr = tab.getRange(1, 1, 1, header.length);
+      hr.setFontWeight("bold");
+      hr.setBackground("#F3E8FF");
+      tab.setFrozenRows(1);
+    } catch (e) {}
+    SpreadsheetApp.flush();
+    return {
+      success: true,
+      semester: semNum,
+      tabName: tab.getName(),
+      count: rows.length - 1
+    };
+  } catch (err) {
+    return { success: false, error: err.toString() };
+  } finally {
+    if (hasLock) {
+      try { lock.releaseLock(); } catch (e) {}
+    }
+  }
+}
+
+
+// ----------------------------------------------------
+// ASSIGNMENTS & DEADLINES HELPERS (1 Tab per Semester: Sem-1 .. Sem-8)
+// ----------------------------------------------------
+function getAssignmentsSpreadsheet(customId) {
+  var id = (customId && String(customId).trim()) || getScriptProperty("ASSIGNMENTS_SPREADSHEET_ID", "");
+  if (id && id.length > 10) {
+    try {
+      return SpreadsheetApp.openById(id);
+    } catch (err) {
+      Logger.log("openById assignments failed: " + err);
+    }
+  }
+  return getAdminSpreadsheet("");
+}
+
+function getAssignmentsTab(ss, semester, createIfMissing) {
+  if (!ss) return null;
+  var semNum = Math.min(8, Math.max(1, parseInt(String(semester || 3), 10) || 3));
+  var preferredName = "Sem-" + semNum;
+  var candidates = [
+    preferredName,
+    "Sem " + semNum,
+    "Semester " + semNum,
+    "Semester-" + semNum,
+    "Sem" + semNum
+  ];
+  for (var i = 0; i < candidates.length; i++) {
+    var exact = ss.getSheetByName(candidates[i]);
+    if (exact) return exact;
+  }
+  var allSheets = ss.getSheets();
+  var targetNorm = "sem" + semNum;
+  var altNorm = "semester" + semNum;
+  for (var j = 0; j < allSheets.length; j++) {
+    var norm = String(allSheets[j].getName() || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (norm === targetNorm || norm === altNorm) {
+      return allSheets[j];
+    }
+  }
+  if (!createIfMissing) return null;
+  var created = ss.insertSheet(preferredName);
+  created.appendRow(["ID", "Name", "Deadline", "Subject", "Details", "Document"]);
+  try {
+    var hr = created.getRange(1, 1, 1, 6);
+    hr.setFontWeight("bold");
+    hr.setBackground("#F3E8FF");
+    created.setFrozenRows(1);
+  } catch (e) {}
+  return created;
+}
+
+function getAssignmentsFromSheet(customId, semester) {
+  var semNum = Math.min(8, Math.max(1, parseInt(String(semester || 3), 10) || 3));
+  var ss = getAssignmentsSpreadsheet(customId);
+  if (!ss) {
+    return { success: false, semester: semNum, assignments: [], error: "Could not open Assignments spreadsheet" };
+  }
+  var tab = getAssignmentsTab(ss, semNum, false);
+  if (!tab) {
+    return { success: true, semester: semNum, tabName: "Sem-" + semNum, assignments: [] };
+  }
+  var rows = tab.getDataRange().getValues();
+  if (!rows || rows.length < 2) {
+    return { success: true, semester: semNum, tabName: tab.getName(), assignments: [] };
+  }
+  var header = rows[0].map(function (h) {
+    return String(h || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  });
+  var findCol = function (aliases, fallbackIdx) {
+    for (var k = 0; k < aliases.length; k++) {
+      for (var c = 0; c < header.length; c++) {
+        if (header[c].indexOf(aliases[k]) !== -1) return c;
+      }
+    }
+    return fallbackIdx;
+  };
+  var hasIdCol = header.some(function (h) { return h === "id" || h.indexOf("assignmentid") !== -1; });
+  var idCol = hasIdCol ? findCol(["assignmentid", "id"], 0) : -1;
+  var nameCol = findCol(["assignmentname", "assignment", "name", "title"], hasIdCol ? 1 : 0);
+  var deadlineCol = findCol(["deadline", "duedate", "due", "submission", "date"], hasIdCol ? 2 : 1);
+  var subjectCol = findCol(["subject", "course", "paper"], hasIdCol ? 3 : 2);
+  var detailsCol = findCol(["details", "description", "desc", "instructions", "notes"], hasIdCol ? 4 : 3);
+  var docCol = findCol(["document", "doc", "semesterdata", "redirect", "link", "file"], hasIdCol ? 5 : 4);
+
+  var assignments = [];
+  for (var i = 1; i < rows.length; i++) {
+    var r = rows[i];
+    if (!r) continue;
+    var nameVal = String(r[nameCol] || "").trim();
+    var subjVal = String(r[subjectCol] || "").trim();
+    if (!nameVal && !subjVal) continue;
+    var rawDeadline = r[deadlineCol] instanceof Date
+      ? Utilities.formatDate(r[deadlineCol], Session.getScriptTimeZone() || "Asia/Kolkata", "yyyy-MM-dd")
+      : String(r[deadlineCol] || "").trim();
+
+    assignments.push({
+      id: (idCol >= 0 && r[idCol]) ? String(r[idCol]).trim() : ("asgn-s" + semNum + "-" + i),
+      semester: semNum,
+      name: nameVal,
+      deadline: rawDeadline,
+      subject: subjVal,
+      details: detailsCol >= 0 ? String(r[detailsCol] || "").trim() : "",
+      documentRef: docCol >= 0 ? String(r[docCol] || "").trim() : ""
+    });
+  }
+  return { success: true, semester: semNum, tabName: tab.getName(), assignments: assignments };
+}
+
+function saveAssignmentsToSheet(customId, semester, assignmentList) {
+  var semNum = Math.min(8, Math.max(1, parseInt(String(semester || 3), 10) || 3));
+  var ss = getAssignmentsSpreadsheet(customId);
+  if (!ss) {
+    return { success: false, error: "Could not open Assignments spreadsheet" };
+  }
+  var lock = LockService.getScriptLock();
+  var hasLock = false;
+  try {
+    hasLock = lock.tryLock(8000);
+    var tab = getAssignmentsTab(ss, semNum, true);
+    var header = ["ID", "Name", "Deadline", "Subject", "Details", "Document"];
+    var rows = [header];
+    var list = Array.isArray(assignmentList) ? assignmentList : [];
+    for (var i = 0; i < list.length; i++) {
+      var item = list[i];
+      if (!item || (!item.name && !item.subject)) continue;
+      rows.push([
+        String(item.id || ("asgn-s" + semNum + "-" + Date.now() + "-" + i)),
+        String(item.name || "").trim(),
+        String(item.deadline || "").trim(),
+        String(item.subject || "").trim(),
+        String(item.details || "").trim(),
+        String(item.documentRef || item.document || "").trim()
+      ]);
+    }
+    tab.clearContents();
+    tab.getRange(1, 1, rows.length, header.length).setValues(rows);
+    if (rows.length > 1) {
+      try {
+        tab.getRange(2, 3, rows.length - 1, 1).setNumberFormat("@");
+      } catch (e) {}
+    }
+    try {
+      var hr = tab.getRange(1, 1, 1, header.length);
+      hr.setFontWeight("bold");
+      hr.setBackground("#F3E8FF");
+      tab.setFrozenRows(1);
+    } catch (e) {}
+    SpreadsheetApp.flush();
+    return { success: true, semester: semNum, tabName: tab.getName(), count: rows.length - 1 };
+  } catch (err) {
+    return { success: false, error: err.toString() };
+  } finally {
+    if (hasLock) {
+      try { lock.releaseLock(); } catch (e) {}
+    }
+  }
+}
+
+// ----------------------------------------------------
+// STUDY MATERIAL RECURSIVE DRIVE FOLDER TREE (Fast Drive REST v3 + DriveApp fallback)
+// ----------------------------------------------------
+function getStudyMaterialTreeViaDriveRest(fid, semNum) {
+  try {
+    var token = ScriptApp.getOAuthToken();
+    if (!token) return null;
+
+    var headers = { Authorization: "Bearer " + token };
+    var rootRes = UrlFetchApp.fetch(
+      "https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(fid) + "?fields=id,name&supportsAllDrives=true",
+      { method: "get", headers: headers, muteHttpExceptions: true }
+    );
+    if (rootRes.getResponseCode() !== 200) return null;
+    var rootMeta = JSON.parse(rootRes.getContentText() || "{}");
+    var rootName = String(rootMeta.name || ("SEM-" + semNum));
+
+    var folderMetaMap = {};
+    var folders = [];
+    var files = [];
+    var queue = [{ id: fid, parentId: null, pathSegments: [], depth: 0 }];
+    var MAX_DEPTH = 6;
+
+    while (queue.length > 0) {
+      var batch = queue.splice(0, 20);
+      var requests = batch.map(function (node) {
+        var q = "'" + node.id.replace(/'/g, "\\'") + "' in parents and trashed = false";
+        var url = "https://www.googleapis.com/drive/v3/files?q=" + encodeURIComponent(q) +
+          "&pageSize=1000&fields=nextPageToken,files(id,name,mimeType,size,modifiedTime)&includeItemsFromAllDrives=true&supportsAllDrives=true";
+        return { url: url, method: "get", headers: headers, muteHttpExceptions: true };
+      });
+
+      var responses = UrlFetchApp.fetchAll(requests);
+      for (var b = 0; b < batch.length; b++) {
+        var node = batch[b];
+        var resp = responses[b];
+        if (!resp || resp.getResponseCode() !== 200) return null;
+        var data = JSON.parse(resp.getContentText() || "{}");
+        var items = Array.isArray(data.files) ? data.files : [];
+
+        // Follow pagination if folder exceeds 1000 items
+        var nextToken = data.nextPageToken || "";
+        while (nextToken) {
+          var pq = "'" + node.id.replace(/'/g, "\\'") + "' in parents and trashed = false";
+          var purl = "https://www.googleapis.com/drive/v3/files?q=" + encodeURIComponent(pq) +
+            "&pageSize=1000&pageToken=" + encodeURIComponent(nextToken) +
+            "&fields=nextPageToken,files(id,name,mimeType,size,modifiedTime)&includeItemsFromAllDrives=true&supportsAllDrives=true";
+          var pResp = UrlFetchApp.fetch(purl, { method: "get", headers: headers, muteHttpExceptions: true });
+          if (pResp.getResponseCode() !== 200) break;
+          var pData = JSON.parse(pResp.getContentText() || "{}");
+          if (Array.isArray(pData.files)) items = items.concat(pData.files);
+          nextToken = pData.nextPageToken || "";
+        }
+
+        var currentPath = node.pathSegments.join(" / ");
+        var currentName = node.depth === 0 ? rootName : (node.pathSegments[node.pathSegments.length - 1] || rootName);
+        var directFiles = 0;
+        var directSubs = 0;
+
+        for (var i = 0; i < items.length; i++) {
+          var item = items[i];
+          if (!item || !item.id) continue;
+          if (item.mimeType === "application/vnd.google-apps.folder") {
+            directSubs++;
+            if (node.depth < MAX_DEPTH) {
+              var childSegments = node.pathSegments.concat([item.name]);
+              var childObj = {
+                id: item.id,
+                name: item.name,
+                parentId: node.id,
+                path: childSegments.join(" / "),
+                depth: node.depth + 1,
+                directFileCount: 0,
+                directSubfolderCount: 0,
+                totalFileCount: 0,
+                webUrl: "https://drive.google.com/drive/folders/" + item.id
+              };
+              folderMetaMap[item.id] = childObj;
+              folders.push(childObj);
+              queue.push({ id: item.id, parentId: node.id, pathSegments: childSegments, depth: node.depth + 1 });
+            }
+          } else {
+            directFiles++;
+            var id = item.id;
+            files.push({
+              id: id,
+              name: item.name || "",
+              semester: semNum,
+              mimeType: item.mimeType || "",
+              size: Number(item.size) || 0,
+              lastUpdated: item.modifiedTime || new Date().toISOString(),
+              viewUrl: "https://drive.google.com/file/d/" + id + "/view",
+              previewUrl: "https://drive.google.com/file/d/" + id + "/preview",
+              downloadUrl: "https://drive.google.com/uc?export=download&id=" + id + "&confirm=t",
+              folderId: node.id,
+              folderName: currentName,
+              folderPath: currentPath
+            });
+          }
+        }
+
+        if (node.depth > 0 && folderMetaMap[node.id]) {
+          folderMetaMap[node.id].directFileCount = directFiles;
+          folderMetaMap[node.id].directSubfolderCount = directSubs;
+          folderMetaMap[node.id].totalFileCount = directFiles;
+        }
+      }
+    }
+
+    // Roll up nested totalFileCount bottom-up (deepest depth first)
+    for (var d = MAX_DEPTH; d >= 2; d--) {
+      for (var fi = 0; fi < folders.length; fi++) {
+        var fObj = folders[fi];
+        if (fObj.depth === d && folderMetaMap[fObj.parentId]) {
+          folderMetaMap[fObj.parentId].totalFileCount += fObj.totalFileCount;
+        }
+      }
+    }
+
+    folders.sort(function (a, b) {
+      if (a.depth !== b.depth) return a.depth - b.depth;
+      return String(a.path || a.name).localeCompare(String(b.path || b.name));
+    });
+
+    return {
+      success: true,
+      semester: semNum,
+      rootFolderId: fid,
+      rootFolderName: rootName,
+      folders: folders,
+      files: files
+    };
+  } catch (e) {
+    return null;
+  }
+}
+
+function getStudyMaterialTreeFromDrive(rootFolderId, semester) {
+  var semNum = Number(semester) || 3;
+  var fid = String(rootFolderId || "").trim() || getScriptProperty("STUDY_MATERIAL_SEM" + semNum + "_FOLDER_ID", "");
+  if (!fid || fid.length < 10) {
+    return {
+      success: false,
+      error: "Study Material Drive folder ID is not configured for Semester " + semNum,
+      rootFolderId: "",
+      rootFolderName: "",
+      folders: [],
+      files: []
+    };
+  }
+
+  // Try fast batched Drive v3 REST API first (~1s vs 25s)
+  var fastTree = getStudyMaterialTreeViaDriveRest(fid, semNum);
+  if (fastTree && fastTree.success) {
+    return fastTree;
+  }
+
+  try {
+    var rootFolder = DriveApp.getFolderById(fid);
+    var rootName = rootFolder.getName();
+    var folders = [];
+    var files = [];
+    var MAX_DEPTH = 6;
+
+    function walkFolder(folder, parentId, pathSegments, depth) {
+      var currentId = folder.getId();
+      var currentName = folder.getName();
+      var currentPath = pathSegments.join(" / ");
+      var directFileCount = 0;
+      var directSubfolderCount = 0;
+
+      var fIter = folder.getFiles();
+      while (fIter.hasNext()) {
+        var file = fIter.next();
+        directFileCount++;
+        var id = file.getId();
+        var updated = "";
+        try { updated = file.getLastUpdated().toISOString(); } catch (e) { updated = new Date().toISOString(); }
+        var sz = 0;
+        try { sz = file.getSize(); } catch (e) {}
+        files.push({
+          id: id,
+          name: file.getName(),
+          semester: semNum,
+          mimeType: "",
+          size: sz,
+          lastUpdated: updated,
+          viewUrl: "https://drive.google.com/file/d/" + id + "/view",
+          previewUrl: "https://drive.google.com/file/d/" + id + "/preview",
+          downloadUrl: "https://drive.google.com/uc?export=download&id=" + id + "&confirm=t",
+          folderId: currentId,
+          folderName: currentName,
+          folderPath: currentPath
+        });
+      }
+
+      var subList = [];
+      if (depth < MAX_DEPTH) {
+        var subIter = folder.getFolders();
+        while (subIter.hasNext()) {
+          directSubfolderCount++;
+          subList.push(subIter.next());
+        }
+        subList.sort(function (a, b) {
+          return String(a.getName() || "").localeCompare(String(b.getName() || ""));
+        });
+      }
+
+      var nestedFilesTotal = directFileCount;
+      for (var k = 0; k < subList.length; k++) {
+        var child = subList[k];
+        var childSegments = pathSegments.concat([child.getName()]);
+        nestedFilesTotal += walkFolder(child, currentId, childSegments, depth + 1);
+      }
+
+      if (depth > 0) {
+        folders.push({
+          id: currentId,
+          name: currentName,
+          parentId: parentId,
+          path: currentPath,
+          depth: depth,
+          directFileCount: directFileCount,
+          directSubfolderCount: directSubfolderCount,
+          totalFileCount: nestedFilesTotal,
+          webUrl: "https://drive.google.com/drive/folders/" + currentId
+        });
+      }
+
+      return nestedFilesTotal;
+    }
+
+    walkFolder(rootFolder, null, [], 0);
+
+    folders.sort(function (a, b) {
+      if (a.depth !== b.depth) return a.depth - b.depth;
+      return String(a.path || a.name).localeCompare(String(b.path || b.name));
+    });
+
+    return {
+      success: true,
+      semester: semNum,
+      rootFolderId: fid,
+      rootFolderName: rootName,
+      folders: folders,
+      files: files
+    };
+  } catch (err) {
+    return {
+      success: false,
+      error: "Could not read Study Material folder: " + err.toString(),
+      rootFolderId: fid,
+      rootFolderName: "",
+      folders: [],
+      files: []
+    };
+  }
+}
+
+// ----------------------------------------------------
+// EXAM SEATING HELPERS (1 Tab per Semester: Sem-1 .. Sem-8)
+// ----------------------------------------------------
+function getSeatingSpreadsheet(customId) {
+  var id = (customId && String(customId).trim()) || getScriptProperty("SEATING_SPREADSHEET_ID", "");
+  if (id && id.length > 10) {
+    try {
+      return SpreadsheetApp.openById(id);
+    } catch (err) {
+      Logger.log("openById seating failed: " + err);
+    }
+  }
+  return getAdminSpreadsheet("");
+}
+
+function getSeatingTab(ss, semester, createIfMissing) {
+  if (!ss) return null;
+  var semNum = Math.min(8, Math.max(1, parseInt(String(semester || 3), 10) || 3));
+  var preferredName = "Sem-" + semNum;
+  var candidates = [
+    preferredName,
+    "Sem " + semNum,
+    "Semester " + semNum,
+    "Semester-" + semNum,
+    "Sem" + semNum
+  ];
+  for (var i = 0; i < candidates.length; i++) {
+    var exact = ss.getSheetByName(candidates[i]);
+    if (exact) return exact;
+  }
+  var allSheets = ss.getSheets();
+  var targetNorm = "sem" + semNum;
+  var altNorm = "semester" + semNum;
+  for (var j = 0; j < allSheets.length; j++) {
+    var norm = String(allSheets[j].getName() || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (norm === targetNorm || norm === altNorm) {
+      return allSheets[j];
+    }
+  }
+  if (!createIfMissing) return null;
+  var created = ss.insertSheet(preferredName);
+  created.appendRow([
+    "ID",
+    "Exam Date",
+    "Exam Title",
+    "Timing",
+    "Mode",
+    "Room No",
+    "Seat No",
+    "USN",
+    "Student Name",
+    "Section",
+    "Subject",
+    "Partner Info",
+    "Room Layout Meta"
+  ]);
+  try {
+    var hr = created.getRange(1, 1, 1, 13);
+    hr.setFontWeight("bold");
+    hr.setBackground("#F3E8FF");
+    created.setFrozenRows(1);
+  } catch (e) {}
+  return created;
+}
+
+function getExamSeatingFromSheet(customId, semester) {
+  var semNum = Math.min(8, Math.max(1, parseInt(String(semester || 3), 10) || 3));
+  var ss = getSeatingSpreadsheet(customId);
+  if (!ss) {
+    return { success: false, semester: semNum, entries: [], error: "Could not open Exam Seating spreadsheet" };
+  }
+  var tab = getSeatingTab(ss, semNum, false);
+  if (!tab) {
+    return { success: true, semester: semNum, tabName: "Sem-" + semNum, entries: [] };
+  }
+  var rows = tab.getDataRange().getValues();
+  if (!rows || rows.length < 2) {
+    return { success: true, semester: semNum, tabName: tab.getName(), entries: [] };
+  }
+
+  var entries = [];
+  for (var i = 1; i < rows.length; i++) {
+    var r = rows[i];
+    if (!r || (!r[7] && !r[5])) continue;
+    var rawDate = r[1] instanceof Date
+      ? Utilities.formatDate(r[1], Session.getScriptTimeZone() || "Asia/Kolkata", "yyyy-MM-dd")
+      : String(r[1] || "").trim();
+    entries.push({
+      id: String(r[0] || ("seat-s" + semNum + "-" + i)).trim(),
+      semester: semNum,
+      examDate: rawDate,
+      examTitle: String(r[2] || "").trim(),
+      timing: String(r[3] || "").trim(),
+      mode: String(r[4] || "THEORY").trim().toUpperCase(),
+      roomNo: String(r[5] || "").trim(),
+      seatNo: String(r[6] || "").trim(),
+      usn: String(r[7] || "").trim().toUpperCase(),
+      studentName: String(r[8] || "").trim(),
+      section: String(r[9] || "").trim(),
+      subject: String(r[10] || "").trim(),
+      partnerInfo: String(r[11] || "").trim(),
+      layoutMeta: String(r[12] || "").trim()
+    });
+  }
+  return { success: true, semester: semNum, tabName: tab.getName(), entries: entries };
+}
+
+function saveExamSeatingToSheet(customId, semester, newEntries, mergeMode) {
+  var semNum = Math.min(8, Math.max(1, parseInt(String(semester || 3), 10) || 3));
+  var ss = getSeatingSpreadsheet(customId);
+  if (!ss) {
+    return { success: false, error: "Could not open Exam Seating spreadsheet" };
+  }
+  var lock = LockService.getScriptLock();
+  var hasLock = false;
+  try {
+    hasLock = lock.tryLock(10000);
+    var tab = getSeatingTab(ss, semNum, true);
+    var header = [
+      "ID",
+      "Exam Date",
+      "Exam Title",
+      "Timing",
+      "Mode",
+      "Room No",
+      "Seat No",
+      "USN",
+      "Student Name",
+      "Section",
+      "Subject",
+      "Partner Info",
+      "Room Layout Meta"
+    ];
+
+    var list = Array.isArray(newEntries) ? newEntries : [];
+    var combined = [];
+
+    if (mergeMode === "merge_by_exam" && tab.getLastRow() > 1) {
+      var incomingExamKeys = {};
+      for (var k = 0; k < list.length; k++) {
+        var ne = list[k];
+        if (!ne) continue;
+        var eKey = [
+          String(ne.examDate || "").trim(),
+          String(ne.examTitle || "").trim().toUpperCase(),
+          String(ne.subject || "").trim().toUpperCase()
+        ].join("||");
+        incomingExamKeys[eKey] = true;
+      }
+      var existingResp = getExamSeatingFromSheet(customId, semNum);
+      var existingList = (existingResp && existingResp.entries) || [];
+      for (var exIdx = 0; exIdx < existingList.length; exIdx++) {
+        var ex = existingList[exIdx];
+        var exKey = [
+          String(ex.examDate || "").trim(),
+          String(ex.examTitle || "").trim().toUpperCase(),
+          String(ex.subject || "").trim().toUpperCase()
+        ].join("||");
+        if (!incomingExamKeys[exKey]) {
+          combined.push(ex);
+        }
+      }
+    }
+
+    for (var i = 0; i < list.length; i++) {
+      if (list[i]) combined.push(list[i]);
+    }
+
+    var rows = [header];
+    var seenRoomMetaKey = {};
+    for (var j = 0; j < combined.length; j++) {
+      var item = combined[j];
+      if (!item || !item.usn) continue;
+      var metaStr = "";
+      if (item.layoutMeta) {
+        metaStr = typeof item.layoutMeta === "string" ? item.layoutMeta : JSON.stringify(item.layoutMeta);
+      }
+      var roomMetaKey = [
+        String(item.examDate || "").trim(),
+        String(item.examTitle || "").trim().toUpperCase(),
+        String(item.roomNo || "").trim().toUpperCase(),
+        String(item.subject || "").trim().toUpperCase()
+      ].join("||");
+      // Store Room Layout Meta on first student row of each room group to keep the Google Sheet compact
+      var writeMeta = "";
+      if (metaStr && !seenRoomMetaKey[roomMetaKey]) {
+        seenRoomMetaKey[roomMetaKey] = true;
+        writeMeta = metaStr;
+      }
+
+      rows.push([
+        String(item.id || ("seat-s" + semNum + "-" + Date.now() + "-" + j)),
+        String(item.examDate || "").trim(),
+        String(item.examTitle || "").trim(),
+        String(item.timing || "").trim(),
+        String(item.mode || "THEORY").trim().toUpperCase(),
+        String(item.roomNo || "").trim(),
+        String(item.seatNo || "").trim(),
+        String(item.usn || "").trim().toUpperCase(),
+        String(item.studentName || "").trim(),
+        String(item.section || "").trim(),
+        String(item.subject || "").trim(),
+        String(item.partnerInfo || "").trim(),
+        writeMeta
+      ]);
+    }
+
+    tab.clearContents();
+    tab.getRange(1, 1, rows.length, header.length).setValues(rows);
+    if (rows.length > 1) {
+      try {
+        tab.getRange(2, 2, rows.length - 1, 1).setNumberFormat("@");
+        tab.getRange(2, 7, rows.length - 1, 1).setNumberFormat("@");
+      } catch (e) {}
+    }
+    try {
+      var hr = tab.getRange(1, 1, 1, header.length);
+      hr.setFontWeight("bold");
+      hr.setBackground("#F3E8FF");
+      tab.setFrozenRows(1);
+    } catch (e) {}
+    SpreadsheetApp.flush();
+    return {
+      success: true,
+      semester: semNum,
+      tabName: tab.getName(),
+      count: rows.length - 1
+    };
+  } catch (err) {
+    return { success: false, error: err.toString() };
+  } finally {
+    if (hasLock) {
+      try { lock.releaseLock(); } catch (e) {}
+    }
+  }
+}
+
+// ----------------------------------------------------
+// ASSIGNMENTS & DEADLINES HELPERS (1 Tab per Semester: Sem-1 .. Sem-8)
+// ----------------------------------------------------
+function getAssignmentsSpreadsheet(customId) {
+  var id = (customId && String(customId).trim()) || getScriptProperty("ASSIGNMENTS_SPREADSHEET_ID", "");
+  if (id && id.length > 10) {
+    try {
+      return SpreadsheetApp.openById(id);
+    } catch (err) {
+      Logger.log("openById assignments failed: " + err);
+    }
+  }
+  return getAdminSpreadsheet("");
+}
+
+function getAssignmentsTab(ss, semester, createIfMissing) {
+  if (!ss) return null;
+  var semNum = Math.min(8, Math.max(1, parseInt(String(semester || 3), 10) || 3));
+  var preferredName = "Sem-" + semNum;
+  var candidates = [
+    preferredName,
+    "Sem " + semNum,
+    "Semester " + semNum,
+    "Semester-" + semNum,
+    "Sem" + semNum
+  ];
+  for (var i = 0; i < candidates.length; i++) {
+    var exact = ss.getSheetByName(candidates[i]);
+    if (exact) return exact;
+  }
+  var allSheets = ss.getSheets();
+  var targetNorm = "sem" + semNum;
+  var altNorm = "semester" + semNum;
+  for (var j = 0; j < allSheets.length; j++) {
+    var norm = String(allSheets[j].getName() || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (norm === targetNorm || norm === altNorm) {
+      return allSheets[j];
+    }
+  }
+  if (!createIfMissing) return null;
+  var created = ss.insertSheet(preferredName);
+  created.appendRow(["ID", "Name", "Deadline", "Subject", "Details", "Document"]);
+  try {
+    var hr = created.getRange(1, 1, 1, 6);
+    hr.setFontWeight("bold");
+    hr.setBackground("#F3E8FF");
+    created.setFrozenRows(1);
+  } catch (e) {}
+  return created;
+}
+
+function getAssignmentsFromSheet(customId, semester) {
+  var semNum = Math.min(8, Math.max(1, parseInt(String(semester || 3), 10) || 3));
+  var ss = getAssignmentsSpreadsheet(customId);
+  if (!ss) {
+    return { success: false, semester: semNum, assignments: [], error: "Could not open Assignments spreadsheet" };
+  }
+  var tab = getAssignmentsTab(ss, semNum, false);
+  if (!tab) {
+    return { success: true, semester: semNum, tabName: "Sem-" + semNum, assignments: [] };
+  }
+  var rows = tab.getDataRange().getValues();
+  if (!rows || rows.length < 2) {
+    return { success: true, semester: semNum, tabName: tab.getName(), assignments: [] };
+  }
+  var header = rows[0].map(function (h) {
+    return String(h || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  });
+  var findCol = function (aliases, fallbackIdx) {
+    for (var k = 0; k < aliases.length; k++) {
+      for (var c = 0; c < header.length; c++) {
+        if (header[c].indexOf(aliases[k]) !== -1) return c;
+      }
+    }
+    return fallbackIdx;
+  };
+  var hasIdCol = header.some(function (h) { return h === "id" || h.indexOf("assignmentid") !== -1; });
+  var idCol = hasIdCol ? findCol(["assignmentid", "id"], 0) : -1;
+  var nameCol = findCol(["assignmentname", "assignment", "name", "title"], hasIdCol ? 1 : 0);
+  var deadlineCol = findCol(["deadline", "duedate", "due", "submission", "date"], hasIdCol ? 2 : 1);
+  var subjectCol = findCol(["subject", "course", "paper"], hasIdCol ? 3 : 2);
+  var detailsCol = findCol(["details", "description", "desc", "instructions", "notes"], hasIdCol ? 4 : 3);
+  var docCol = findCol(["document", "doc", "semesterdata", "redirect", "link", "file"], hasIdCol ? 5 : 4);
+
+  var assignments = [];
+  for (var i = 1; i < rows.length; i++) {
+    var r = rows[i];
+    if (!r) continue;
+    var nameVal = String(r[nameCol] || "").trim();
+    var subjVal = String(r[subjectCol] || "").trim();
+    if (!nameVal && !subjVal) continue;
+    var rawDeadline = r[deadlineCol] instanceof Date
+      ? Utilities.formatDate(r[deadlineCol], Session.getScriptTimeZone() || "Asia/Kolkata", "yyyy-MM-dd")
+      : String(r[deadlineCol] || "").trim();
+
+    assignments.push({
+      id: (idCol >= 0 && r[idCol]) ? String(r[idCol]).trim() : ("asgn-s" + semNum + "-" + i),
+      semester: semNum,
+      name: nameVal,
+      deadline: rawDeadline,
+      subject: subjVal,
+      details: detailsCol >= 0 ? String(r[detailsCol] || "").trim() : "",
+      documentRef: docCol >= 0 ? String(r[docCol] || "").trim() : ""
+    });
+  }
+  return { success: true, semester: semNum, tabName: tab.getName(), assignments: assignments };
+}
+
+function saveAssignmentsToSheet(customId, semester, assignmentList) {
+  var semNum = Math.min(8, Math.max(1, parseInt(String(semester || 3), 10) || 3));
+  var ss = getAssignmentsSpreadsheet(customId);
+  if (!ss) {
+    return { success: false, error: "Could not open Assignments spreadsheet" };
+  }
+  var lock = LockService.getScriptLock();
+  var hasLock = false;
+  try {
+    hasLock = lock.tryLock(8000);
+    var tab = getAssignmentsTab(ss, semNum, true);
+    var header = ["ID", "Name", "Deadline", "Subject", "Details", "Document"];
+    var rows = [header];
+    var list = Array.isArray(assignmentList) ? assignmentList : [];
+    for (var i = 0; i < list.length; i++) {
+      var item = list[i];
+      if (!item || (!item.name && !item.subject)) continue;
+      rows.push([
+        String(item.id || ("asgn-s" + semNum + "-" + Date.now() + "-" + i)),
+        String(item.name || "").trim(),
+        String(item.deadline || "").trim(),
+        String(item.subject || "").trim(),
+        String(item.details || "").trim(),
+        String(item.documentRef || item.document || "").trim()
+      ]);
+    }
+    tab.clearContents();
+    tab.getRange(1, 1, rows.length, header.length).setValues(rows);
+    if (rows.length > 1) {
+      try {
+        tab.getRange(2, 3, rows.length - 1, 1).setNumberFormat("@");
+      } catch (e) {}
+    }
+    try {
+      var hr = tab.getRange(1, 1, 1, header.length);
+      hr.setFontWeight("bold");
+      hr.setBackground("#F3E8FF");
+      tab.setFrozenRows(1);
+    } catch (e) {}
+    SpreadsheetApp.flush();
+    return { success: true, semester: semNum, tabName: tab.getName(), count: rows.length - 1 };
+  } catch (err) {
+    return { success: false, error: err.toString() };
+  } finally {
+    if (hasLock) {
+      try { lock.releaseLock(); } catch (e) {}
+    }
   }
 }

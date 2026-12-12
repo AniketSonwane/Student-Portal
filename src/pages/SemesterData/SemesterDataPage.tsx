@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
   Layers,
@@ -18,6 +18,8 @@ import {
 import { useAuth } from '../../hooks/useAuth';
 import { SemesterSelector } from '../../components/marks/SemesterSelector';
 import { ThemeToggle } from '../../components/common/ThemeToggle';
+import { NotificationBell } from '../../components/common/NotificationBell';
+import { Button } from '../../components/ui/Button';
 import { LoadingState } from '../../components/common/LoadingState';
 import {
   semesterDataService,
@@ -25,28 +27,51 @@ import {
   SemesterFileType,
 } from '../../services/semesterData';
 import { FilePreviewModal } from '../../components/semesterData/FilePreviewModal';
+import { ALL_SEMESTERS } from '../../config/sheetsConfig';
 import { ROUTES } from '../../utils/constants';
+import { activityService } from '../../services/activityService';
 
 export const SemesterDataPage: React.FC = () => {
   const { user } = useAuth();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const paramSem = searchParams.get('sem');
+  const paramQuery = searchParams.get('q') || '';
+  const autoOpenParam = searchParams.get('open') === '1';
+  const didAutoOpenRef = useRef(false);
 
-  // Selected Semester (defaults to student's current semester or 3)
+  // Selected Semester (defaults to query param ?sem=X, student's current semester, or 3)
   const [selectedSemester, setSelectedSemester] = useState<number>(() => {
+    const parsed = paramSem ? parseInt(paramSem, 10) : NaN;
+    if (!Number.isNaN(parsed) && parsed >= 1 && parsed <= 8) return parsed;
     return user?.current_semester || 3;
   });
 
-  // State
-  const [files, setFiles] = useState<SemesterDriveFile[]>([]);
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+  // State (initialize from warm cache when available)
+  const [files, setFiles] = useState<SemesterDriveFile[]>(() =>
+    semesterDataService.getCachedSemesterFiles(selectedSemester) || []
+  );
+  const [isLoading, setIsLoading] = useState<boolean>(() =>
+    !semesterDataService.hasCachedSemesterFiles(selectedSemester)
+  );
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
-  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [searchQuery, setSearchQuery] = useState<string>(() => paramQuery);
 
   // Preview Modal
   const [previewFile, setPreviewFile] = useState<SemesterDriveFile | null>(null);
 
   // Load files for selected semester
   const loadFiles = async (semester: number, forceRefresh: boolean = false) => {
+    if (!forceRefresh) {
+      const cached = semesterDataService.getCachedSemesterFiles(semester);
+      if (cached) {
+        setFiles(cached);
+        setIsLoading(false);
+        setIsRefreshing(false);
+        return;
+      }
+    }
+
     if (forceRefresh) setIsRefreshing(true);
     else setIsLoading(true);
 
@@ -64,6 +89,25 @@ export const SemesterDataPage: React.FC = () => {
   useEffect(() => {
     loadFiles(selectedSemester, false);
   }, [selectedSemester]);
+
+  useEffect(() => {
+    if (searchQuery.trim()) {
+      activityService.trackSearch('Semester Data', searchQuery);
+    }
+  }, [searchQuery]);
+
+  // If navigated with ?q=...&open=1 (e.g. from Assignments), auto-open an exact matching file once loaded
+  useEffect(() => {
+    if (!autoOpenParam || didAutoOpenRef.current || files.length === 0 || !paramQuery.trim()) return;
+    const q = paramQuery.trim().toLowerCase();
+    const exact =
+      files.find((f) => f.name.toLowerCase() === q || f.id.toLowerCase() === q) ||
+      files.find((f) => f.topic.toLowerCase() === q || f.name.toLowerCase().includes(q));
+    if (exact) {
+      didAutoOpenRef.current = true;
+      setPreviewFile(exact);
+    }
+  }, [autoOpenParam, paramQuery, files]);
 
   // Filtered files list based on search query
   const filteredFiles = useMemo(() => {
@@ -117,23 +161,26 @@ export const SemesterDataPage: React.FC = () => {
   return (
     <div className="min-h-screen bg-transparent text-slate-900 dark:text-slate-100 flex flex-col justify-between transition-colors duration-200">
       {/* Top Header Bar */}
-      <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#0B0C10]/95 backdrop-blur-md border-b border-slate-200 dark:border-[#222434] px-3 sm:px-6 py-2.5 sm:py-3 transition-colors duration-200">
-        <div className="max-w-6xl mx-auto flex items-center justify-between gap-2 sm:gap-4">
+      <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#000000]/95 backdrop-blur-md border-b border-slate-200 dark:border-[#222228] px-3 sm:px-6 transition-colors duration-200">
+        <div className="max-w-6xl mx-auto h-14 sm:h-[60px] flex items-center justify-between gap-2 sm:gap-4">
           <div className="flex items-center gap-1.5 sm:gap-3 flex-shrink-0 min-w-0">
-            <button
+            <Button
+              variant="ghost"
+              size="sm"
               onClick={() => navigate(ROUTES.DASHBOARD)}
-              className="p-1.5 rounded-lg border border-slate-200 dark:border-[#282A3A] hover:bg-slate-100 dark:hover:bg-[#1E202E] text-slate-700 dark:text-slate-300 transition-colors flex items-center justify-center"
-              title="Back to Dashboard"
+              leftIcon={<ArrowLeft className="w-4 h-4" />}
+              className="hidden sm:inline-flex px-2 sm:px-3 text-xs flex-shrink-0 min-h-[36px]"
             >
-              <ArrowLeft className="w-4 h-4" />
-            </button>
+              <span>Dashboard</span>
+            </Button>
+            <div className="hidden sm:block h-4 w-px bg-slate-200 dark:bg-zinc-800 flex-shrink-0" />
 
             <div className="flex items-center gap-2 min-w-0">
-              <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-slate-900 dark:bg-[#1A1B28] border border-slate-700/50 dark:border-[#2E3044] flex items-center justify-center text-[#8048A8] dark:text-[#D1A7FF] shadow-sm flex-shrink-0">
-                <Layers className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#8048A8] dark:text-[#D1A7FF]" />
+              <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-slate-900 dark:bg-[#16161B] border border-slate-700/50 dark:border-[#8048A8]/40 flex items-center justify-center text-[#F8D299] shadow-sm flex-shrink-0">
+                <Layers className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#F8D299]" />
               </div>
               <div>
-                <h1 className="hidden sm:block text-xs sm:text-sm font-bold text-slate-900 dark:text-white leading-tight truncate">
+                <h1 className="hidden lg:block text-xs sm:text-sm font-bold text-slate-900 dark:text-white leading-tight truncate">
                   Semester Data
                 </h1>
               </div>
@@ -141,15 +188,15 @@ export const SemesterDataPage: React.FC = () => {
           </div>
 
           {/* Center: Search Bar matching MarksPage */}
-          <div className="relative flex-1 max-w-xs sm:max-w-md mx-1 sm:mx-3">
-            <div className="relative flex items-center">
+          <div className="relative flex-1 min-w-0 max-w-xs sm:max-w-md mx-1 sm:mx-3">
+            <div className="relative flex items-center min-w-0">
               <Search className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-400 dark:text-zinc-400 absolute left-3 pointer-events-none" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search code or subject..."
-                className="w-full pl-8 sm:pl-9 pr-8 py-1.5 sm:py-2 text-xs sm:text-sm rounded-full bg-slate-50 dark:bg-[#151621] border border-slate-200 dark:border-[#282A3A] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-[#8048A8]/40 focus:border-[#8048A8] transition-all shadow-sm"
+                className="w-full min-w-0 pl-8 sm:pl-9 pr-8 py-1.5 sm:py-2 text-xs sm:text-sm rounded-full bg-slate-50 dark:bg-[#151621] border border-slate-200 dark:border-[#282A3A] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-[#8048A8]/40 focus:border-[#8048A8] transition-all shadow-sm"
               />
               {searchQuery && (
                 <button
@@ -177,18 +224,25 @@ export const SemesterDataPage: React.FC = () => {
               <span className="hidden sm:inline">Refresh</span>
             </button>
 
+            <NotificationBell />
+
             <ThemeToggle />
           </div>
         </div>
       </header>
 
       {/* Main Content Area */}
-      <main className="max-w-6xl mx-auto px-3 sm:px-6 py-4 sm:py-6 flex-1 w-full space-y-4 sm:space-y-6">
+      <main className="max-w-6xl mx-auto w-full px-3 sm:px-6 py-4 sm:py-6 pb-24 sm:pb-8 flex-1 space-y-4 sm:space-y-6">
         {/* Wireframe: SELECT SEMESTER Bar */}
         <SemesterSelector
           currentSemester={selectedSemester}
-          availableSemesters={[1, 2, 3]}
-          onSelectSemester={setSelectedSemester}
+          availableSemesters={ALL_SEMESTERS}
+          onSelectSemester={(sem) => {
+            if (sem !== selectedSemester) {
+              activityService.trackItemOpen('Semester Data', `Switched to Semester ${sem}`);
+            }
+            setSelectedSemester(sem);
+          }}
           label="SELECT SEMESTER"
           badgeText={`${files.length} Files in Sem ${selectedSemester}`}
         />
@@ -255,7 +309,7 @@ export const SemesterDataPage: React.FC = () => {
               {filteredFiles.map((file) => (
                 <div
                   key={file.id}
-                  className="rounded-2xl border border-slate-200/90 dark:border-[#2A2B3D] bg-white dark:bg-[#151621] p-4 sm:p-4.5 shadow-[0_4px_20px_rgba(0,0,0,0.08),0_1px_3px_rgba(0,0,0,0.05)] dark:shadow-[0_8px_30px_rgba(0,0,0,0.6)] dark:ring-1 dark:ring-white/[0.07] flex flex-col justify-between hover:border-[#8048A8]/60 dark:hover:border-[#9D5BD2]/60 hover:shadow-[0_12px_28px_rgba(0,0,0,0.12),0_4px_8px_rgba(0,0,0,0.06)] dark:hover:shadow-[0_14px_35px_rgba(0,0,0,0.85)] hover:-translate-y-1 transition-all duration-200 group"
+                  className="min-w-0 rounded-2xl border border-slate-200/90 dark:border-[#2A2B3D] bg-white dark:bg-[#151621] p-4 sm:p-4.5 shadow-[0_4px_20px_rgba(0,0,0,0.08),0_1px_3px_rgba(0,0,0,0.05)] dark:shadow-[0_8px_30px_rgba(0,0,0,0.6)] dark:ring-1 dark:ring-white/[0.07] flex flex-col justify-between hover:border-[#8048A8]/60 dark:hover:border-[#9D5BD2]/60 hover:shadow-[0_12px_28px_rgba(0,0,0,0.12),0_4px_8px_rgba(0,0,0,0.06)] dark:hover:shadow-[0_14px_35px_rgba(0,0,0,0.85)] hover:-translate-y-1 transition-all duration-200 group"
                 >
                   {/* Card Top: Badges & Icon */}
                   <div>
@@ -296,7 +350,10 @@ export const SemesterDataPage: React.FC = () => {
                       {/* Preview Button */}
                       <button
                         type="button"
-                        onClick={() => setPreviewFile(file)}
+                        onClick={() => {
+                          activityService.trackItemOpen('Semester Data', `Previewed file: ${file.name} (${file.subject})`);
+                          setPreviewFile(file);
+                        }}
                         className="py-1.5 px-2 rounded-xl bg-[#8048A8] hover:bg-[#6c3990] active:scale-95 text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-xs transition-all touch-manipulation cursor-pointer"
                         title="Preview file"
                       >
@@ -310,6 +367,7 @@ export const SemesterDataPage: React.FC = () => {
                         download={file.name}
                         target="_blank"
                         rel="noopener noreferrer"
+                        onClick={() => activityService.trackDownload('Semester Data', `${file.name} (${file.subject})`)}
                         className="py-1.5 px-2 rounded-xl border border-slate-200 dark:border-[#2D3042] bg-transparent hover:bg-slate-100 dark:hover:bg-[#1E202E] text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
                         title="Download file"
                       >

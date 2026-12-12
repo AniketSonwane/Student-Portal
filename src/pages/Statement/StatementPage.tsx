@@ -14,6 +14,7 @@ import { Button } from '../../components/ui/Button';
 import { LoadingState } from '../../components/common/LoadingState';
 import { ErrorState } from '../../components/common/ErrorState';
 import { ROUTES } from '../../utils/constants';
+import { activityService } from '../../services/activityService';
 
 export const StatementPage: React.FC = () => {
   const { user } = useAuth();
@@ -63,6 +64,9 @@ export const StatementPage: React.FC = () => {
   };
 
   const handleDownloadPdf = () => {
+    if (marks) {
+      activityService.trackDownload('Grade Statement', `Semester ${marks.semester} Grade Statement PDF`);
+    }
     window.print();
   };
 
@@ -92,7 +96,7 @@ export const StatementPage: React.FC = () => {
               leftIcon={<ArrowLeft className="w-4 h-4" />}
               className="text-xs px-2.5 sm:px-3 min-h-[36px]"
             >
-              <span className="hidden xs:inline">Back</span>
+              <span className="hidden sm:inline">Back</span>
             </Button>
             <div className="h-4 w-px bg-slate-200 flex-shrink-0" />
             <h1 className="text-xs sm:text-sm font-bold text-slate-900 truncate">
@@ -109,8 +113,8 @@ export const StatementPage: React.FC = () => {
               className="px-3 sm:px-4 py-2 text-xs font-semibold shadow-sm min-h-[36px] touch-manipulation"
               title="Download or Print PDF Statement (Ctrl+P / Cmd+P)"
             >
-              <span className="hidden xs:inline">Download PDF / Print</span>
-              <span className="xs:hidden">PDF</span>
+              <span className="hidden sm:inline">Download PDF / Print</span>
+              <span className="sm:hidden">PDF</span>
             </Button>
           </div>
         </div>
@@ -227,12 +231,12 @@ export const StatementPage: React.FC = () => {
 
             {/* Complete Subjects & Assessments Table */}
             <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-slate-600 px-1">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold uppercase tracking-wider text-slate-600 px-1">
                 <span>Course Performance Details (All {marks.subjects.length} Courses)</span>
                 <span className="text-[11px] font-mono">Total Credits: {marks.summary.totalCredits}</span>
               </div>
 
-              <div className="overflow-x-auto rounded-xl border border-slate-300 touch-pan-x">
+              <div className="overflow-x-auto rounded-xl border border-slate-300 touch-scroll">
                 <table className="w-full min-w-[620px] text-xs text-left border-collapse">
                   <thead className="bg-slate-100 text-slate-800 border-b border-slate-300">
                     <tr>

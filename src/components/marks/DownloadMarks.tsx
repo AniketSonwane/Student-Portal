@@ -132,7 +132,7 @@ export const StatementModal: React.FC<StatementModalProps> = ({
             </div>
 
             {/* Complete Subjects & Assessments Table */}
-            <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-[#222228] touch-pan-x">
+            <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-[#222228] touch-scroll">
               <table className="w-full min-w-[560px] text-xs text-left border-collapse">
                 <thead className="bg-slate-100 dark:bg-[#16161D] text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-[#222228]">
                   <tr>

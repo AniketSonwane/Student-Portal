@@ -3,10 +3,12 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import {
   ArrowLeft,
   BookOpen,
-  FileText,
+  CheckCircle2,
+  Edit3,
   ExternalLink,
+  FileText,
   Search,
-  X
+  X,
 } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth';
 import { marksService, GlobalCourseSearchResult } from '../../services/marks';
@@ -15,11 +17,16 @@ import { SemesterSelector } from '../../components/marks/SemesterSelector';
 import { MarksSummary } from '../../components/marks/MarksSummary';
 import { MarksTable } from '../../components/marks/MarksTable';
 import { StatementModal } from '../../components/marks/DownloadMarks';
+import { EditMarksModal } from '../../components/marks/EditMarksModal';
 import { ThemeToggle } from '../../components/common/ThemeToggle';
+import { NotificationBell } from '../../components/common/NotificationBell';
 import { Button } from '../../components/ui/Button';
 import { LoadingState } from '../../components/common/LoadingState';
 import { ErrorState } from '../../components/common/ErrorState';
+import { ALL_SEMESTERS } from '../../config/sheetsConfig';
 import { ROUTES } from '../../utils/constants';
+import { activityService } from '../../services/activityService';
+import { adminSheetService } from '../../services/adminSheetService';
 
 export const MarksPage: React.FC = () => {
   const { user } = useAuth();
@@ -33,9 +40,13 @@ export const MarksPage: React.FC = () => {
 
   const [selectedSemester, setSelectedSemester] = useState<number>(initialSem);
   const selectedUsn = user?.usn || '';
-  const [availableSemesters, setAvailableSemesters] = useState<number[]>([1, 2, 3]);
-  const [marks, setMarks] = useState<StudentSemesterMarks | null>(null);
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const availableSemesters = ALL_SEMESTERS;
+  const [marks, setMarks] = useState<StudentSemesterMarks | null>(() =>
+    selectedUsn ? marksService.getCachedStudentMarks(selectedUsn, initialSem) : null
+  );
+  const [isLoading, setIsLoading] = useState<boolean>(() =>
+    selectedUsn ? !marksService.hasCachedSemesterMarks(initialSem) : true
+  );
   const [isFadingOut, setIsFadingOut] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -55,28 +66,11 @@ export const MarksPage: React.FC = () => {
     }
   }, [user?.current_semester, location.search]);
 
-  // Dynamically detect which semesters have marks available for this student
+  // Prefetch configured semesters in background without hiding Sem 1-8 selector pills
   useEffect(() => {
-    let isCancelled = false;
-    const fetchAvailable = async () => {
-      if (!selectedUsn) return;
-      const sems = await marksService.getAvailableSemestersForStudent(selectedUsn);
-      if (!isCancelled && sems && sems.length > 0) {
-        setAvailableSemesters(sems);
-        if (!sems.includes(selectedSemester)) {
-          if (sems.includes(currentSem)) {
-            setSelectedSemester(currentSem);
-          } else {
-            setSelectedSemester(sems[sems.length - 1]);
-          }
-        }
-      }
-    };
-    fetchAvailable();
-    return () => {
-      isCancelled = true;
-    };
-  }, [selectedUsn, currentSem]);
+    if (!selectedUsn) return;
+    void marksService.getAvailableSemestersForStudent(selectedUsn);
+  }, [selectedUsn]);
 
   // Global search across all semesters
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -84,9 +78,36 @@ export const MarksPage: React.FC = () => {
   const [activeSubjectCode, setActiveSubjectCode] = useState<string | null>(null);
   const searchContainerRef = useRef<HTMLDivElement>(null);
 
-  // Statement modal visibility
+  // Statement modal & Edit Marks modal visibility
   const [isStatementOpen, setIsStatementOpen] = useState<boolean>(false);
+  const [isEditModalOpen, setIsEditModalOpen] = useState<boolean>(false);
+  const [editSuccessMsg, setEditSuccessMsg] = useState<string | null>(null);
   const [searchResults, setSearchResults] = useState<GlobalCourseSearchResult[]>([]);
+
+  useEffect(() => {
+    if (!selectedUsn) return;
+    let isCancelled = false;
+    adminSheetService.fetchStudentChangeRequests(selectedUsn).then((list) => {
+      if (isCancelled) return;
+      const hasApproved = list.some(
+        (r) =>
+          r.status === 'APPROVED' &&
+          new RegExp(`^marks\\s*\\|\\s*sem\\s*${selectedSemester}\\s*\\|`, 'i').test(
+            r.field_name || ''
+          )
+      );
+      if (hasApproved) {
+        marksService.getStudentMarks(selectedUsn, selectedSemester, true).then((fresh) => {
+          if (!isCancelled && fresh.success && fresh.data) {
+            setMarks(fresh.data);
+          }
+        });
+      }
+    });
+    return () => {
+      isCancelled = true;
+    };
+  }, [selectedUsn, selectedSemester]);
 
   useEffect(() => {
     loadMarks(selectedUsn, selectedSemester);
@@ -99,6 +120,8 @@ export const MarksPage: React.FC = () => {
       setSearchResults([]);
       return;
     }
+
+    activityService.trackSearch('Semester Marks', searchQuery);
 
     marksService.searchAllSemesters(selectedUsn, searchQuery).then((res) => {
       if (!isCancelled) {
@@ -140,13 +163,25 @@ export const MarksPage: React.FC = () => {
   }, []);
 
   const loadMarks = async (usn: string, sem: number) => {
-    setIsLoading(true);
+    const cachedStudent = usn ? marksService.getCachedStudentMarks(usn, sem) : null;
+    if (cachedStudent) {
+      setMarks(cachedStudent);
+      setError(null);
+      setIsLoading(false);
+      setIsFadingOut(false);
+      return;
+    }
+
+    const isWarm = marksService.hasCachedSemesterMarks(sem);
+    if (!isWarm) {
+      setIsLoading(true);
+    }
     setIsFadingOut(false);
     setError(null);
     try {
       const [res] = await Promise.all([
         marksService.getStudentMarks(usn, sem),
-        new Promise((resolve) => setTimeout(resolve, 350)),
+        isWarm ? Promise.resolve() : new Promise((resolve) => setTimeout(resolve, 250)),
       ]);
       if (res.success && res.data) {
         setMarks(res.data);
@@ -158,15 +193,21 @@ export const MarksPage: React.FC = () => {
       setMarks(null);
       setError(`Unable to load semester ${sem} marks.`);
     } finally {
-      setIsFadingOut(true);
-      setTimeout(() => {
+      if (isWarm) {
         setIsLoading(false);
         setIsFadingOut(false);
-      }, 180);
+      } else {
+        setIsFadingOut(true);
+        setTimeout(() => {
+          setIsLoading(false);
+          setIsFadingOut(false);
+        }, 180);
+      }
     }
   };
 
   const handleSelectCourse = (course: GlobalCourseSearchResult) => {
+    activityService.trackItemOpen('Semester Marks', `Selected course: ${course.code} (Sem ${course.semester})`);
     if (course.semester !== selectedSemester) {
       setSelectedSemester(course.semester);
       navigate(`${ROUTES.MARKS}?sem=${course.semester}`, { replace: true });
@@ -184,8 +225,8 @@ export const MarksPage: React.FC = () => {
   return (
     <div className="min-h-screen bg-transparent text-slate-900 dark:text-slate-100 transition-colors duration-200">
       {/* Top Header */}
-      <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#000000]/95 backdrop-blur-md border-b border-slate-200 dark:border-[#222228] px-3 sm:px-6 py-2.5 sm:py-3 transition-colors duration-200">
-        <div className="max-w-6xl mx-auto flex items-center justify-between gap-2 sm:gap-4">
+      <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#000000]/95 backdrop-blur-md border-b border-slate-200 dark:border-[#222228] px-3 sm:px-6 transition-colors duration-200">
+        <div className="max-w-6xl mx-auto h-14 sm:h-[60px] flex items-center justify-between gap-2 sm:gap-4">
           {/* Left: Back + Title */}
           <div className="flex items-center gap-1.5 sm:gap-3 flex-shrink-0">
             <Button
@@ -209,8 +250,8 @@ export const MarksPage: React.FC = () => {
           </div>
 
           {/* Center: Global Search Bar Across All Semesters */}
-          <div ref={searchContainerRef} className="relative flex-1 max-w-xs sm:max-w-md mx-1 sm:mx-3">
-            <div className="relative flex items-center">
+          <div ref={searchContainerRef} className="relative flex-1 min-w-0 max-w-xs sm:max-w-md mx-1 sm:mx-3">
+            <div className="relative flex items-center min-w-0">
               <Search className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-400 dark:text-zinc-400 absolute left-3 pointer-events-none" />
               <input
                 type="text"
@@ -232,7 +273,7 @@ export const MarksPage: React.FC = () => {
                   }
                 }}
                 placeholder="Search code or subject..."
-                className="w-full pl-8 sm:pl-9 pr-8 py-1.5 sm:py-2 text-xs sm:text-sm rounded-full bg-slate-50 dark:bg-[#121217] border border-slate-200 dark:border-[#262630] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-[#8048A8]/40 focus:border-[#8048A8] transition-all shadow-sm"
+                className="w-full min-w-0 pl-8 sm:pl-9 pr-8 py-1.5 sm:py-2 text-xs sm:text-sm rounded-full bg-slate-50 dark:bg-[#121217] border border-slate-200 dark:border-[#262630] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-[#8048A8]/40 focus:border-[#8048A8] transition-all shadow-sm"
               />
               {searchQuery && (
                 <button
@@ -248,7 +289,7 @@ export const MarksPage: React.FC = () => {
 
             {/* Floating Search Dropdown */}
             {isSearchOpen && searchQuery.trim() && (
-              <div className="absolute top-full left-0 right-0 mt-2 z-50 rounded-2xl bg-white/95 dark:bg-[#0E0E14]/95 backdrop-blur-xl border border-slate-200 dark:border-[#262630] shadow-2xl overflow-hidden max-h-96 overflow-y-auto animate-fade-in divide-y divide-slate-100 dark:divide-[#1C1C24]">
+              <div className="fixed left-3 right-3 top-14 sm:absolute sm:left-0 sm:right-0 sm:top-full sm:mt-2 z-50 rounded-2xl bg-white/95 dark:bg-[#0E0E14]/95 backdrop-blur-xl border border-slate-200 dark:border-[#262630] shadow-2xl overflow-hidden max-h-96 overflow-y-auto animate-fade-in divide-y divide-slate-100 dark:divide-[#1C1C24]">
                 <div className="px-3 py-2 bg-slate-50/80 dark:bg-[#121218] flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
                   <span className="font-semibold">
                     {searchResults.length > 0
@@ -332,37 +373,61 @@ export const MarksPage: React.FC = () => {
             )}
           </div>
 
-          {/* Right: Statement Action & Theme Toggle */}
+          {/* Right: Edit Marks, Statement Action & Theme Toggle */}
           <div className="flex items-center gap-1.5 sm:gap-2 flex-shrink-0">
             {marks && (
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={() => {
-                  window.open(`${ROUTES.STATEMENT}?usn=${encodeURIComponent(selectedUsn)}&sem=${selectedSemester}`, '_blank', 'noopener,noreferrer');
-                }}
-                leftIcon={<FileText className="w-3.5 h-3.5 text-[#8048A8] dark:text-[#D1A7FF]" />}
-                rightIcon={<ExternalLink className="w-3 h-3 opacity-70" />}
-                className="flex-shrink-0 px-2.5 sm:px-3 py-1.5 text-xs touch-manipulation min-h-[36px]"
-                title="Open Grade Statement in New Tab to Download / Print PDF"
-              >
-                <span className="hidden sm:inline">Statement</span>
-                <span className="sm:hidden">PDF</span>
-              </Button>
+              <>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => setIsEditModalOpen(true)}
+                  leftIcon={<Edit3 className="w-3.5 h-3.5" />}
+                  className="flex-shrink-0 px-2 sm:px-3 py-1.5 text-xs bg-[#8048A8] hover:bg-[#6f3796] text-white touch-manipulation min-h-[36px]"
+                  title="Request edits to your semester marks"
+                >
+                  <span className="hidden sm:inline">Edit Marks</span>
+                  <span className="sm:hidden">Edit</span>
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => {
+                    window.open(`${ROUTES.STATEMENT}?usn=${encodeURIComponent(selectedUsn)}&sem=${selectedSemester}`, '_blank', 'noopener,noreferrer');
+                  }}
+                  leftIcon={<FileText className="w-3.5 h-3.5 text-[#8048A8] dark:text-[#D1A7FF]" />}
+                  rightIcon={<ExternalLink className="w-3 h-3 opacity-70" />}
+                  className="flex-shrink-0 px-2 sm:px-3 py-1.5 text-xs touch-manipulation min-h-[36px]"
+                  title="Open Grade Statement in New Tab to Download / Print PDF"
+                >
+                  <span className="hidden sm:inline">Statement</span>
+                  <span className="sm:hidden">PDF</span>
+                </Button>
+              </>
             )}
+            <NotificationBell />
             <ThemeToggle />
           </div>
         </div>
       </header>
 
       {/* Main Content Area */}
-      <main className="max-w-6xl mx-auto px-3 sm:px-8 py-4 sm:py-8 pb-24 sm:pb-8 space-y-4 sm:space-y-6">
+      <main className="max-w-6xl mx-auto w-full px-3 sm:px-6 py-4 sm:py-6 pb-24 sm:pb-8 space-y-4 sm:space-y-6">
+        {editSuccessMsg && (
+          <div className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/40 text-emerald-800 dark:text-emerald-200 text-xs font-semibold flex items-center gap-2 shadow-xs animate-fade-in">
+            <CheckCircle2 className="w-4 h-4 text-emerald-500 flex-shrink-0" />
+            <span>{editSuccessMsg}</span>
+          </div>
+        )}
+
         {/* Semester Selection Controls */}
         <SemesterSelector
           currentSemester={selectedSemester}
           availableSemesters={availableSemesters}
           badgeText={marks?.subjects ? `${marks.subjects.length} Total Courses` : undefined}
           onSelectSemester={(sem) => {
+            if (sem !== selectedSemester) {
+              activityService.trackItemOpen('Semester Marks', `Switched to Semester ${sem}`);
+            }
             setSelectedSemester(sem);
             setActiveSubjectCode(null);
             navigate(`${ROUTES.MARKS}?sem=${sem}`, { replace: true });
@@ -427,6 +492,19 @@ export const MarksPage: React.FC = () => {
               isOpen={isStatementOpen}
               onClose={() => setIsStatementOpen(false)}
               marks={marks}
+            />
+
+            {/* Edit Semester Marks Modal */}
+            <EditMarksModal
+              isOpen={isEditModalOpen}
+              marks={marks}
+              onClose={() => setIsEditModalOpen(false)}
+              onSubmitted={(created) => {
+                setEditSuccessMsg(
+                  `Submitted ${created.length} marks update request${created.length === 1 ? '' : 's'} to the administrator for approval.`
+                );
+                setTimeout(() => setEditSuccessMsg(null), 6000);
+              }}
             />
           </div>
         )}

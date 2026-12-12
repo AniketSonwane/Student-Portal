@@ -33,15 +33,16 @@ export const authService = {
 
   /**
    * Determine whether current session is exempt from the 30-minute session timeout.
-   * Only the primary administrator configured via environment variables (VITE_ADMIN_EMAIL)
-   * is exempt. All student accounts and non-primary sessions are strictly subject to the 30-minute timeout.
+   * Any authenticated administrator session (including during student inspection)
+   * never expires. Only student sessions are subject to the 30-minute timeout.
    */
   isTimeoutExempt(): boolean {
-    // 1. If currently inspecting student records as admin:
+    const isAdmin = adminSheetService.isAdminAuthenticated();
     const isInspecting = localStorage.getItem('student_portal_admin_inspecting') === 'true';
-    if (isInspecting) {
-      const adminUser = adminSheetService.getAdminUser();
-      return adminSheetService.isPrimaryAdminEmail(adminUser?.email || '');
+
+    // 1. Admin inspecting student records never times out
+    if (isInspecting && isAdmin) {
+      return true;
     }
 
     // 2. If a student is logged in directly, they are strictly subject to the 30-min timeout
@@ -50,10 +51,9 @@ export const authService = {
       return false;
     }
 
-    // 3. If in Admin Portal session:
-    if (adminSheetService.isAdminAuthenticated()) {
-      const adminUser = adminSheetService.getAdminUser();
-      return adminSheetService.isPrimaryAdminEmail(adminUser?.email || '');
+    // 3. Any authenticated admin session never times out
+    if (isAdmin) {
+      return true;
     }
 
     return false;

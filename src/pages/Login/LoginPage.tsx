@@ -103,11 +103,13 @@ export const LoginPage: React.FC = () => {
 
           if (gsiButtonRef.current) {
             gsiButtonRef.current.innerHTML = '';
+            const containerW = gsiButtonRef.current.clientWidth || 280;
+            const buttonWidth = Math.min(300, Math.max(200, Math.floor(containerW - 12)));
             window.google.accounts.id.renderButton(gsiButtonRef.current, {
               type: 'standard',
               theme: document.documentElement.classList.contains('dark') ? 'filled_black' : 'outline',
               size: 'large',
-              width: 320,
+              width: buttonWidth,
               text: 'continue_with',
               shape: 'rectangular',
               logo_alignment: 'left',
@@ -353,7 +355,7 @@ export const LoginPage: React.FC = () => {
             {/* Google Sign-In Container */}
             <div className="space-y-4">
               {/* Native Google Sign-In Button Mount */}
-              <div ref={gsiButtonRef} className="flex justify-center w-full min-h-[44px]" />
+              <div ref={gsiButtonRef} className="flex items-center justify-center w-full max-w-full py-1 min-h-[48px] overflow-visible" />
 
               {/* Styled Fallback / Direct Google Sign In Button */}
               {!hasGsiButton && (

@@ -21,10 +21,13 @@ import {
 } from '../../services/timetable';
 import { DayName, DaySchedule, LectureItem } from '../../types/timetable';
 import { ThemeToggle } from '../../components/common/ThemeToggle';
+import { NotificationBell } from '../../components/common/NotificationBell';
 import { Button } from '../../components/ui/Button';
 import { LoadingState } from '../../components/common/LoadingState';
 import { SemesterSelector } from '../../components/marks/SemesterSelector';
+import { ALL_SEMESTERS } from '../../config/sheetsConfig';
 import { ROUTES } from '../../utils/constants';
+import { usePageScrollLock } from '../../utils/scrollLock';
 
 export const TimetablePage: React.FC = () => {
   const { user } = useAuth();
@@ -35,9 +38,13 @@ export const TimetablePage: React.FC = () => {
     return user?.current_semester || 3;
   });
 
-  // State
-  const [scheduleData, setScheduleData] = useState<DaySchedule[]>([]);
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+  // State (initialize from warm cache when available)
+  const [scheduleData, setScheduleData] = useState<DaySchedule[]>(() =>
+    timetableService.getCachedTimetable(selectedSemester) || []
+  );
+  const [isLoading, setIsLoading] = useState<boolean>(() =>
+    !timetableService.hasCachedTimetable(selectedSemester)
+  );
   const [error, setError] = useState<string | null>(null);
 
   // Active modal day (opens the wireframe overlay card when a day is clicked on desktop)
@@ -51,6 +58,14 @@ export const TimetablePage: React.FC = () => {
     let isMounted = true;
 
     const loadData = async () => {
+      const cached = timetableService.getCachedTimetable(selectedSemester);
+      if (cached) {
+        setScheduleData(cached);
+        setIsLoading(false);
+        setError(null);
+        return;
+      }
+
       setIsLoading(true);
       setError(null);
       try {
@@ -80,6 +95,8 @@ export const TimetablePage: React.FC = () => {
     };
   }, [selectedSemester]);
 
+  usePageScrollLock(Boolean(activeModalDay));
+
   // Handle ESC key to dismiss modal card
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -88,11 +105,9 @@ export const TimetablePage: React.FC = () => {
       }
     };
     if (activeModalDay) {
-      document.body.style.overflow = 'hidden';
       window.addEventListener('keydown', handleKeyDown);
     }
     return () => {
-      document.body.style.overflow = 'unset';
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [activeModalDay]);
@@ -124,10 +139,10 @@ export const TimetablePage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-transparent text-slate-900 dark:text-slate-100 pb-20 transition-colors duration-200">
+    <div className="min-h-screen bg-transparent text-slate-900 dark:text-slate-100 flex flex-col justify-between transition-colors duration-200">
       {/* Top Header */}
-      <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#000000]/95 backdrop-blur-md border-b border-slate-200 dark:border-[#222228] px-3 sm:px-6 py-2.5 sm:py-3 transition-colors duration-200">
-        <div className="max-w-7xl mx-auto flex items-center justify-between gap-2 sm:gap-4">
+      <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#000000]/95 backdrop-blur-md border-b border-slate-200 dark:border-[#222228] px-3 sm:px-6 transition-colors duration-200">
+        <div className="max-w-6xl mx-auto h-14 sm:h-[60px] flex items-center justify-between gap-2 sm:gap-4">
           {/* Left: Back + Title */}
           <div className="flex items-center gap-1.5 sm:gap-3 flex-shrink-0">
             <Button
@@ -151,17 +166,18 @@ export const TimetablePage: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 flex-shrink-0">
+            <NotificationBell />
             <ThemeToggle />
           </div>
         </div>
       </header>
 
       {/* Main Container */}
-      <main className="max-w-7xl mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-4 sm:space-y-6">
+      <main className="max-w-6xl mx-auto w-full px-3 sm:px-6 py-4 sm:py-6 pb-24 sm:pb-8 space-y-4 sm:space-y-6 flex-1">
         {/* Top: Semester Selection Card (Same standalone card layout as Marks, Attendance, Exam Dates) */}
         <SemesterSelector
           currentSemester={selectedSemester}
-          availableSemesters={[1, 2, 3]}
+          availableSemesters={ALL_SEMESTERS}
           onSelectSemester={setSelectedSemester}
           badgeText="Weekly Schedule"
         />
@@ -238,7 +254,7 @@ export const TimetablePage: React.FC = () => {
                             </span>
                           )}
                         </div>
-                        <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-medium mt-0.5">
+                        <div className="flex items-center flex-wrap gap-x-1.5 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400 font-medium mt-0.5">
                           <span>
                             {lectures.length === 0
                               ? 'No lectures'
@@ -327,15 +343,17 @@ export const TimetablePage: React.FC = () => {
                                 {lec.subjectName}
                               </p>
 
-                              <div className="mt-2.5 pt-2 border-t border-slate-200/60 dark:border-[#1E1E28] flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400 gap-2">
-                                <div className="flex items-center gap-1 truncate font-semibold text-slate-700 dark:text-slate-300">
+                              <div className="mt-2.5 pt-2 border-t border-slate-200/60 dark:border-[#1E1E28] space-y-1 text-[11px] text-slate-600 dark:text-slate-400">
+                                <div className="flex items-center gap-1.5 min-w-0 font-semibold text-slate-700 dark:text-slate-300">
                                   <MapPin className="w-3 h-3 text-slate-400 flex-shrink-0" />
                                   <span className="truncate">{lec.room}</span>
                                 </div>
                                 {lec.faculty && (
-                                  <div className="flex items-center gap-1 truncate text-slate-500 dark:text-slate-400">
-                                    <UserIcon className="w-3 h-3 text-slate-400 flex-shrink-0" />
-                                    <span className="truncate">{lec.faculty}</span>
+                                  <div className="flex items-start gap-1.5 min-w-0 text-slate-500 dark:text-slate-400">
+                                    <UserIcon className="w-3 h-3 text-slate-400 flex-shrink-0 mt-0.5" />
+                                    <span className="leading-snug break-words">
+                                      {lec.faculty}
+                                    </span>
                                   </div>
                                 )}
                               </div>
@@ -476,12 +494,12 @@ export const TimetablePage: React.FC = () => {
           >
             {/* Modal Card Header */}
             <div className="flex items-center justify-between gap-3 border-b border-slate-200/80 dark:border-[#20202C] pb-4 mb-5">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-2xl bg-purple-50 dark:bg-[#1A1626] border border-purple-200/60 dark:border-purple-800/40 text-[#8048A8] dark:text-[#D1A7FF] flex items-center justify-center font-bold">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-2xl bg-purple-50 dark:bg-[#1A1626] border border-purple-200/60 dark:border-purple-800/40 text-[#8048A8] dark:text-[#D1A7FF] flex items-center justify-center font-bold flex-shrink-0">
                   <Calendar className="w-5 h-5 text-[#8048A8] dark:text-[#D1A7FF]" />
                 </div>
-                <div>
-                  <div className="flex items-center gap-2">
+                <div className="min-w-0">
+                  <div className="flex items-center flex-wrap gap-2">
                     <h2 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white">
                       {selectedDaySchedule.day}
                     </h2>
@@ -590,14 +608,25 @@ export const TimetablePage: React.FC = () => {
 
                       {/* Bottom: Room & Faculty */}
                       <div className="mt-4 pt-3 border-t border-slate-200/80 dark:border-zinc-800/80 space-y-1.5 text-[11px]">
-                        <div className="flex items-center gap-1.5 text-slate-700 dark:text-slate-300">
+                        <div className="flex items-center gap-1.5 min-w-0 text-slate-700 dark:text-slate-300">
                           <MapPin className="w-3.5 h-3.5 flex-shrink-0 text-slate-400 dark:text-slate-500" />
                           <span className="font-semibold truncate">{lec.room}</span>
                         </div>
                         {lec.faculty && (
-                          <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-400">
-                            <UserIcon className="w-3.5 h-3.5 text-slate-400 flex-shrink-0" />
-                            <span className="truncate">{lec.faculty}</span>
+                          <div className="flex items-start gap-1.5 min-w-0 text-slate-600 dark:text-slate-400">
+                            <UserIcon className="w-3.5 h-3.5 text-slate-400 flex-shrink-0 mt-0.5" />
+                            <div className="min-w-0 leading-snug break-words space-y-0.5">
+                              {lec.faculty.includes(',') ? (
+                                lec.faculty
+                                  .split(/\s*,\s*/)
+                                  .filter(Boolean)
+                                  .map((name, idx) => (
+                                    <div key={idx}>{name}</div>
+                                  ))
+                              ) : (
+                                <span>{lec.faculty}</span>
+                              )}
+                            </div>
                           </div>
                         )}
                       </div>

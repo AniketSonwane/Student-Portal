@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -12,24 +12,27 @@ import {
   Check,
   ExternalLink,
   AlertTriangle,
-  FileEdit,
   CheckCircle2,
+  Smartphone,
 } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth';
 import { useTheme } from '../../hooks/useTheme';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
 import { LoadingState } from '../../components/common/LoadingState';
+import { NotificationBell } from '../../components/common/NotificationBell';
+import { ThemeToggle } from '../../components/common/ThemeToggle';
 import { APP_CONFIG, ROUTES } from '../../utils/constants';
 import { adminSheetService } from '../../services/adminSheetService';
+import { pwaService } from '../../services/pwaService';
 
 export const SettingsPage: React.FC = () => {
   const navigate = useNavigate();
   const { user, logout } = useAuth();
   const { theme, toggleTheme } = useTheme();
 
-  const [isLoading, setIsLoading] = useState<boolean>(true);
-  const [isFadingOut, setIsFadingOut] = useState<boolean>(false);
+  const [isLoading] = useState<boolean>(false);
+  const [isFadingOut] = useState<boolean>(false);
   const [isSignOutModalOpen, setIsSignOutModalOpen] = useState(false);
   const [isContactModalOpen, setIsContactModalOpen] = useState(false);
   const [copiedEmail, setCopiedEmail] = useState(false);
@@ -42,21 +45,27 @@ export const SettingsPage: React.FC = () => {
   const [requestReason, setRequestReason] = useState('');
   const [isSubmittingRequest, setIsSubmittingRequest] = useState(false);
   const [requestSuccess, setRequestSuccess] = useState(false);
+  const [installStatusMsg, setInstallStatusMsg] = useState<string | null>(null);
+  const isStandaloneApp = pwaService.isStandalone();
 
-  useEffect(() => {
-    let timeoutId: NodeJS.Timeout;
-    const timer = setTimeout(() => {
-      setIsFadingOut(true);
-      timeoutId = setTimeout(() => {
-        setIsLoading(false);
-        setIsFadingOut(false);
-      }, 180);
-    }, 320);
-    return () => {
-      clearTimeout(timer);
-      if (timeoutId) clearTimeout(timeoutId);
-    };
-  }, []);
+  const handleInstallApp = async () => {
+    if (isStandaloneApp) {
+      setInstallStatusMsg('Running in Standalone App mode.');
+      setTimeout(() => setInstallStatusMsg(null), 3500);
+      return;
+    }
+    const res = await pwaService.triggerInstall();
+    if (res === 'accepted') {
+      setInstallStatusMsg('Student Portal installed to your home screen!');
+    } else if (res === 'ios-guide') {
+      setInstallStatusMsg('In Safari, tap the Share button and select "Add to Home Screen".');
+    } else if (res === 'unavailable') {
+      setInstallStatusMsg('Open your browser menu (⋮) and tap "Add to Home screen" or "Install App".');
+    }
+    if (res !== 'dismissed') {
+      setTimeout(() => setInstallStatusMsg(null), 5000);
+    }
+  };
 
   const handleCopyEmail = async () => {
     try {
@@ -120,34 +129,40 @@ export const SettingsPage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-transparent text-slate-900 dark:text-slate-100 flex flex-col justify-between py-4 sm:py-6 px-3 sm:px-6 transition-colors duration-200">
-      <div className="max-w-xl w-full mx-auto flex-1 flex flex-col justify-center">
-        {/* Top Header Bar */}
-        <header className="flex items-center justify-between gap-3 mb-6 sm:mb-8 pb-3.5 border-b border-slate-200/90 dark:border-[#222228]">
-          {/* Back button (visible across all screen sizes with safe fallback) */}
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={handleBack}
-            leftIcon={<ArrowLeft className="w-4 h-4" />}
-            className="inline-flex px-2.5 sm:px-3 text-xs min-h-[36px] touch-manipulation"
-          >
-            <span>Back</span>
-          </Button>
-
-          {/* Center Title */}
-          <div className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded-lg bg-slate-900 dark:bg-[#16161B] border border-slate-700/50 dark:border-[#8048A8]/40 flex items-center justify-center text-[#F8D299] shadow-sm">
-              <SettingsIcon className="w-3.5 h-3.5" />
+    <div className="min-h-screen bg-transparent text-slate-900 dark:text-slate-100 flex flex-col justify-between transition-colors duration-200">
+      {/* Top Header Bar (Matches unified portal navbar) */}
+      <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#000000]/95 backdrop-blur-md border-b border-slate-200 dark:border-[#222228] px-3 sm:px-6 transition-colors duration-200">
+        <div className="max-w-6xl mx-auto h-14 sm:h-[60px] flex items-center justify-between gap-2 sm:gap-4">
+          <div className="flex items-center gap-1.5 sm:gap-3 flex-shrink-0">
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={handleBack}
+              leftIcon={<ArrowLeft className="w-4 h-4" />}
+              className="hidden sm:inline-flex px-2 sm:px-3 text-xs flex-shrink-0 min-h-[36px]"
+            >
+              <span>Dashboard</span>
+            </Button>
+            <div className="hidden sm:block h-4 w-px bg-slate-200 dark:bg-zinc-800 flex-shrink-0" />
+            <div className="flex items-center gap-2">
+              <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-slate-900 dark:bg-[#16161B] border border-slate-700/50 dark:border-[#8048A8]/40 flex items-center justify-center text-[#F8D299] shadow-sm">
+                <SettingsIcon className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#F8D299]" />
+              </div>
+              <h1 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white leading-tight">
+                Settings
+              </h1>
             </div>
-            <h1 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white tracking-tight">
-              Settings
-            </h1>
           </div>
 
-          {/* Empty spacer to keep Settings title centered */}
-          <div className="w-[68px]" aria-hidden="true" />
-        </header>
+          <div className="flex items-center gap-1.5 sm:gap-2 flex-shrink-0">
+            <NotificationBell />
+            <ThemeToggle />
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-6xl mx-auto w-full px-3 sm:px-6 py-4 sm:py-6 pb-24 sm:pb-8 flex-1 flex flex-col justify-center">
+        <div className="max-w-2xl w-full mx-auto">
 
         {isLoading ? (
           <div
@@ -215,7 +230,7 @@ export const SettingsPage: React.FC = () => {
                       </span>
                     </div>
                   </div>
-                  <span className="text-xs font-medium text-rose-600 dark:text-rose-400 opacity-80 group-hover:opacity-100 flex-shrink-0 hidden xs:inline">
+                  <span className="text-xs font-medium text-rose-600 dark:text-rose-400 opacity-80 group-hover:opacity-100 flex-shrink-0 hidden sm:inline">
                     Exit
                   </span>
                 </button>
@@ -239,36 +254,12 @@ export const SettingsPage: React.FC = () => {
                       </span>
                     </div>
                   </div>
-                  <span className="text-xs font-medium text-[#8048A8] dark:text-[#D1A7FF] opacity-80 group-hover:opacity-100 flex-shrink-0 hidden xs:inline">
+                  <span className="text-xs font-medium text-[#8048A8] dark:text-[#D1A7FF] opacity-80 group-hover:opacity-100 flex-shrink-0 hidden sm:inline">
                     Email
                   </span>
                 </button>
 
-                {/* 3. Change / Update Data Button */}
-                <button
-                  type="button"
-                  onClick={() => setIsRequestModalOpen(true)}
-                  className="w-full flex items-center justify-between p-3.5 sm:p-4 rounded-xl border border-slate-200 dark:border-[#222228] bg-slate-50/70 dark:bg-[#121218]/80 hover:bg-emerald-50/70 dark:hover:bg-emerald-950/20 hover:border-emerald-300 dark:hover:border-emerald-800/60 active:scale-[0.99] touch-manipulation transition-all duration-200 group text-left cursor-pointer shadow-sm"
-                >
-                  <div className="flex items-center gap-3.5 min-w-0">
-                    <div className="w-9 h-9 rounded-lg bg-emerald-100/80 dark:bg-emerald-950/50 border border-emerald-300 dark:border-emerald-900/40 text-emerald-600 dark:text-emerald-400 flex items-center justify-center flex-shrink-0 group-hover:scale-105 transition-transform">
-                      <FileEdit className="w-4 h-4" />
-                    </div>
-                    <div className="min-w-0">
-                      <span className="text-sm font-semibold text-slate-900 dark:text-white group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors block">
-                        Change / Update Data
-                      </span>
-                      <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate block">
-                        Generate request to update phone, blood group, address or records
-                      </span>
-                    </div>
-                  </div>
-                  <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400 opacity-80 group-hover:opacity-100 flex-shrink-0 hidden xs:inline">
-                    Update
-                  </span>
-                </button>
-
-                {/* 4. Change Theme */}
+                {/* 3. Change Theme */}
                 <button
                   type="button"
                   onClick={toggleTheme}
@@ -289,6 +280,33 @@ export const SettingsPage: React.FC = () => {
                   </div>
                   <span className="text-xs font-medium text-amber-600 dark:text-[#F8D299] opacity-80 group-hover:opacity-100 flex-shrink-0">
                     {theme === 'dark' ? 'Light' : 'Dark'}
+                  </span>
+                </button>
+
+                {/* 5. Install Standalone App */}
+                <button
+                  type="button"
+                  onClick={handleInstallApp}
+                  className="w-full flex items-center justify-between p-3.5 sm:p-4 rounded-xl border border-slate-200 dark:border-[#222228] bg-slate-50/70 dark:bg-[#121218]/80 hover:bg-purple-50/70 dark:hover:bg-[#8048A8]/10 hover:border-[#8048A8]/50 active:scale-[0.99] touch-manipulation transition-all duration-200 group text-left cursor-pointer shadow-sm"
+                >
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div className="w-9 h-9 rounded-lg bg-[#8048A8]/15 dark:bg-[#8048A8]/20 border border-[#8048A8]/30 text-[#8048A8] dark:text-[#D1A7FF] flex items-center justify-center flex-shrink-0 group-hover:scale-105 transition-transform">
+                      <Smartphone className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <span className="text-sm font-semibold text-slate-900 dark:text-white group-hover:text-[#8048A8] dark:group-hover:text-[#D1A7FF] transition-colors block">
+                        {isStandaloneApp ? 'Standalone App Active' : 'Install Mobile App'}
+                      </span>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate block">
+                        {installStatusMsg ||
+                          (isStandaloneApp
+                            ? 'Opened from your device home screen'
+                            : 'Add Student Portal to your home screen for quick full-screen launch')}
+                      </span>
+                    </div>
+                  </div>
+                  <span className="text-xs font-medium text-[#8048A8] dark:text-[#D1A7FF] opacity-80 group-hover:opacity-100 flex-shrink-0">
+                    {isStandaloneApp ? 'Installed' : 'Install'}
                   </span>
                 </button>
 
@@ -333,7 +351,8 @@ export const SettingsPage: React.FC = () => {
             </div>
           </div>
         )}
-      </div>
+        </div>
+      </main>
 
       {/* Sign Out Confirmation Modal */}
       <Modal
@@ -419,7 +438,7 @@ export const SettingsPage: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-center justify-between gap-2.5 pt-2 border-t border-slate-100 dark:border-[#222228]">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-slate-100 dark:border-[#222228]">
             <Button
               variant="outline"
               size="sm"
@@ -465,8 +484,8 @@ export const SettingsPage: React.FC = () => {
           ) : (
             <form onSubmit={handleSubmitChangeRequest} className="space-y-4">
               {/* Student identification badge */}
-              <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#14141B] border border-slate-200 dark:border-[#22222A] flex items-center justify-between text-xs">
-                <div>
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#14141B] border border-slate-200 dark:border-[#22222A] flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="min-w-0">
                   <span className="font-bold text-slate-800 dark:text-slate-200 block truncate max-w-[200px]">
                     {user?.name}
                   </span>

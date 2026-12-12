@@ -4,6 +4,8 @@ import { useTheme } from '../../hooks/useTheme';
 export const InteractiveGridBackground: React.FC = () => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const { theme } = useTheme();
+  const themeControllerRef = useRef<((nextTheme: 'light' | 'dark') => void) | null>(null);
+  const initialThemeRef = useRef(theme);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -28,8 +30,8 @@ export const InteractiveGridBackground: React.FC = () => {
     let idleTimer: NodeJS.Timeout | null = null;
 
     // Smooth theme transition interpolation (0 = light, 1 = dark)
-    let currentThemeVal = theme === 'dark' ? 1 : 0;
-    let targetThemeVal = theme === 'dark' ? 1 : 0;
+    let currentThemeVal = initialThemeRef.current === 'dark' ? 1 : 0;
+    let targetThemeVal = initialThemeRef.current === 'dark' ? 1 : 0;
 
     const isTouchDevice = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
 
@@ -231,7 +233,7 @@ export const InteractiveGridBackground: React.FC = () => {
 
       // Smooth interpolation for theme change
       const themeDiff = targetThemeVal - currentThemeVal;
-      currentThemeVal += themeDiff * 0.10;
+      currentThemeVal += themeDiff * 0.055;
 
       render();
 
@@ -250,14 +252,33 @@ export const InteractiveGridBackground: React.FC = () => {
       }
     }
 
-    // When theme prop changes, smoothly animate to the new theme
-    targetThemeVal = theme === 'dark' ? 1 : 0;
-    if (!isMoving) {
-      isMoving = true;
-      loop();
-    }
+    // Register theme change handler without tearing down canvas
+    themeControllerRef.current = (nextTheme: 'light' | 'dark') => {
+      const nextVal = nextTheme === 'dark' ? 1 : 0;
+      const supportsViewTransition =
+        typeof document !== 'undefined' &&
+        typeof (document as unknown as { startViewTransition?: unknown }).startViewTransition === 'function';
+      const prefersReducedMotion =
+        typeof window !== 'undefined' &&
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+      if (supportsViewTransition && !prefersReducedMotion) {
+        // Render immediately so View Transitions captures the exact new theme canvas
+        targetThemeVal = nextVal;
+        currentThemeVal = nextVal;
+        render();
+        return;
+      }
+
+      targetThemeVal = nextVal;
+      if (!isMoving) {
+        isMoving = true;
+        loop();
+      }
+    };
 
     return () => {
+      themeControllerRef.current = null;
       cancelAnimationFrame(animationFrameId);
       if (idleTimer) clearTimeout(idleTimer);
       window.removeEventListener('resize', handleResize);
@@ -268,6 +289,10 @@ export const InteractiveGridBackground: React.FC = () => {
       window.removeEventListener('blur', handlePointerLeave);
       document.removeEventListener('mouseleave', handlePointerLeave);
     };
+  }, []);
+
+  useEffect(() => {
+    themeControllerRef.current?.(theme);
   }, [theme]);
 
   return (

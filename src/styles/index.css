@@ -14,6 +14,29 @@
     border-color: #27272A;
   }
 
+  html {
+    max-width: 100%;
+    overflow-x: clip;
+    overscroll-behavior-y: contain;
+  }
+
+  body {
+    max-width: 100%;
+  }
+
+  button,
+  a,
+  [role='button'] {
+    touch-action: manipulation;
+  }
+
+  /* Ensure notch / translucent status-bar clearance in standalone installed PWA mode */
+  @media (display-mode: standalone) {
+    header.sticky {
+      padding-top: env(safe-area-inset-top, 0px);
+    }
+  }
+
   body {
     background-color: var(--bg-app);
     color: var(--text-main);
@@ -34,11 +57,19 @@
   }
 }
 
-/* Smooth View Transition cross-fade */
+/* Smooth View Transition circular reveal & layer ordering */
 ::view-transition-old(root),
 ::view-transition-new(root) {
-  animation-duration: 350ms;
-  animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(root) {
+  z-index: 1;
+}
+
+::view-transition-new(root) {
+  z-index: 9999;
 }
 
 /* Smooth theme change fallback for non-view-transition browsers */
@@ -46,10 +77,12 @@ html.theme-transitioning,
 html.theme-transitioning *,
 html.theme-transitioning *::before,
 html.theme-transitioning *::after {
-  transition: background-color 350ms cubic-bezier(0.4, 0, 0.2, 1),
-              border-color 350ms cubic-bezier(0.4, 0, 0.2, 1),
-              color 300ms cubic-bezier(0.4, 0, 0.2, 1),
-              box-shadow 350ms cubic-bezier(0.4, 0, 0.2, 1) !important;
+  transition: background-color 850ms cubic-bezier(0.22, 1, 0.36, 1),
+              border-color 850ms cubic-bezier(0.22, 1, 0.36, 1),
+              color 720ms cubic-bezier(0.22, 1, 0.36, 1),
+              fill 720ms cubic-bezier(0.22, 1, 0.36, 1),
+              stroke 720ms cubic-bezier(0.22, 1, 0.36, 1),
+              box-shadow 850ms cubic-bezier(0.22, 1, 0.36, 1) !important;
 }
 
 /* Mobile responsive utilities */

@@ -195,11 +195,60 @@ export const parseTimetableCSV = (csvText: string, targetSem: number): DaySchedu
   return result.some((d) => d.lectures.length > 0) ? result : [];
 };
 
+const TIMETABLE_CACHE_TTL_MS = 2 * 60 * 1000; // 2 minutes
+const timetableMemoryCache = new Map<number, { data: DaySchedule[]; timestamp: number }>();
+const inFlightTimetable = new Map<number, Promise<TimetableResponse>>();
+
 export const timetableService = {
   /**
-   * Fetch timetable for a specific semester directly from Google Sheets (NO cache, NO localStorage)
+   * Synchronously check if fresh timetable exists in memory
    */
-  async fetchTimetable(semester: number = 3, _forceRefresh = false): Promise<TimetableResponse> {
+  hasCachedTimetable(semester: number): boolean {
+    const cached = timetableMemoryCache.get(semester);
+    return Boolean(cached && Date.now() - cached.timestamp < TIMETABLE_CACHE_TTL_MS);
+  },
+
+  /**
+   * Synchronously return cached timetable if available and fresh
+   */
+  getCachedTimetable(semester: number): DaySchedule[] | null {
+    const cached = timetableMemoryCache.get(semester);
+    if (!cached || Date.now() - cached.timestamp >= TIMETABLE_CACHE_TTL_MS) return null;
+    return cached.data;
+  },
+
+  /**
+   * Fetch timetable for a specific semester from Google Sheets (with short-lived memory cache & deduplication)
+   */
+  async fetchTimetable(semester: number = 3, forceRefresh = false): Promise<TimetableResponse> {
+    if (!forceRefresh) {
+      const cached = timetableMemoryCache.get(semester);
+      if (cached && Date.now() - cached.timestamp < TIMETABLE_CACHE_TTL_MS) {
+        return { success: true, data: cached.data };
+      }
+
+      const existing = inFlightTimetable.get(semester);
+      if (existing) {
+        return existing;
+      }
+    }
+
+    const fetchPromise = this._fetchTimetableNetwork(semester)
+      .then((res) => {
+        if (res.success && res.data) {
+          timetableMemoryCache.set(semester, { data: res.data, timestamp: Date.now() });
+        }
+        return res;
+      })
+      .finally(() => {
+        inFlightTimetable.delete(semester);
+      });
+
+    inFlightTimetable.set(semester, fetchPromise);
+    return fetchPromise;
+  },
+
+  async _fetchTimetableNetwork(semester: number): Promise<TimetableResponse> {
     const sheetId = TIMETABLE_SPREADSHEET_ID;
     if (sheetId && sheetId.trim().length > 5) {
       const endpoints = [
@@ -251,6 +300,12 @@ export const timetableService = {
       const { adminSheetService } = await import('./adminSheetService');
       const syncRes = await adminSheetService.saveTimetableToSheet(semester, data);
 
+      if (syncRes.success) {
+        timetableMemoryCache.set(semester, { data, timestamp: Date.now() });
+      } else {
+        timetableMemoryCache.delete(semester);
+      }
+
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('timetable_updated', { detail: { semester, data } }));
       }
@@ -265,6 +320,8 @@ export const timetableService = {
    * Clear timetable cache from browser storage
    */
   clearCache() {
+    timetableMemoryCache.clear();
+    inFlightTimetable.clear();
     if (typeof localStorage !== 'undefined') {
       try {
         const keysToRemove: string[] = [];

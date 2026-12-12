@@ -14,17 +14,24 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import { ThemeToggle } from '../../components/common/ThemeToggle';
+import { NotificationBell } from '../../components/common/NotificationBell';
+import { Button } from '../../components/ui/Button';
 import { noticeService } from '../../services/noticeService';
 import { NoticeItem } from '../../types/notice';
 import { ROUTES } from '../../utils/constants';
+import { activityService } from '../../services/activityService';
+import { ALL_SEMESTERS } from '../../config/sheetsConfig';
+import { useAuth } from '../../hooks/useAuth';
 
 export const NoticesPage: React.FC = () => {
   const navigate = useNavigate();
+  const { user } = useAuth();
 
   const [notices, setNotices] = useState<NoticeItem[]>(() => noticeService.getLocalNotices());
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isLoading, setIsLoading] = useState<boolean>(() => noticeService.getLocalNotices().length === 0);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [selectedSemester, setSelectedSemester] = useState<'ALL' | number>('ALL');
   const [selectedNotice, setSelectedNotice] = useState<NoticeItem | null>(null);
 
   // Document Preview Modal
@@ -102,45 +109,51 @@ export const NoticesPage: React.FC = () => {
     return url;
   };
 
-  // Filtered notices (by search query)
+  useEffect(() => {
+    if (searchQuery.trim()) {
+      activityService.trackSearch('Notices', searchQuery);
+    }
+  }, [searchQuery]);
+
+  // Filtered notices (by semester & search query)
   const filteredNotices = useMemo(() => {
-    if (!searchQuery.trim()) return notices;
     const q = searchQuery.toLowerCase().trim();
     return notices.filter((notice) => {
+      if (selectedSemester !== 'ALL') {
+        if (Number(notice.semester) !== selectedSemester) return false;
+      }
+      if (!q) return true;
       const matchTitle = (notice.title || '').toLowerCase().includes(q);
       const matchContent = (notice.content || '').toLowerCase().includes(q);
       const matchId = (notice.id || '').toLowerCase().includes(q);
       const matchDoc = (notice.documentName || '').toLowerCase().includes(q);
       return matchTitle || matchContent || matchId || matchDoc;
     });
-  }, [notices, searchQuery]);
+  }, [notices, searchQuery, selectedSemester]);
 
   return (
     <div className="min-h-screen bg-transparent text-slate-900 dark:text-slate-100 flex flex-col justify-between transition-colors duration-200">
       {/* Sticky Header */}
-      <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#000000]/95 backdrop-blur-md border-b border-slate-200 dark:border-[#222228] px-3 sm:px-6 py-2.5 sm:py-3 transition-colors duration-200">
-        <div className="max-w-6xl mx-auto flex items-center justify-between gap-2 sm:gap-4">
-          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-            <button
+      <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#000000]/95 backdrop-blur-md border-b border-slate-200 dark:border-[#222228] px-3 sm:px-6 transition-colors duration-200">
+        <div className="max-w-6xl mx-auto h-14 sm:h-[60px] flex items-center justify-between gap-2 sm:gap-4">
+          <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
+            <Button
+              variant="ghost"
+              size="sm"
               onClick={() => navigate(ROUTES.DASHBOARD)}
-              className="p-1.5 rounded-lg border border-slate-200 dark:border-[#222228] hover:bg-slate-100 dark:hover:bg-[#16161B] text-slate-700 dark:text-slate-300 transition-colors flex items-center justify-center cursor-pointer"
-              title="Back to Dashboard"
+              leftIcon={<ArrowLeft className="w-4 h-4" />}
+              className="hidden sm:inline-flex px-2 sm:px-3 text-xs flex-shrink-0 min-h-[36px]"
             >
-              <ArrowLeft className="w-4 h-4" />
-            </button>
-
+              <span>Dashboard</span>
+            </Button>
+            <div className="hidden sm:block h-4 w-px bg-slate-200 dark:bg-zinc-800 flex-shrink-0" />
             <div className="flex items-center gap-2 min-w-0">
-              <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-slate-900 dark:bg-[#16161B] border border-slate-700/50 dark:border-[#8048A8]/40 flex items-center justify-center text-[#8048A8] dark:text-[#D1A7FF] shadow-sm flex-shrink-0">
-                <Bell className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#8048A8] dark:text-[#D1A7FF]" />
+              <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-slate-900 dark:bg-[#16161B] border border-slate-700/50 dark:border-[#8048A8]/40 flex items-center justify-center text-[#F8D299] shadow-sm flex-shrink-0">
+                <Bell className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#F8D299]" />
               </div>
-              <div>
-                <h1 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white leading-tight truncate">
-                  Notices &amp; Announcements
-                </h1>
-                <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                  Circulars, schedules, and documents
-                </p>
-              </div>
+              <h1 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white leading-tight truncate">
+                Notices &amp; Announcements
+              </h1>
             </div>
           </div>
 
@@ -154,15 +167,56 @@ export const NoticesPage: React.FC = () => {
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin text-[#8048A8]' : ''}`} />
             </button>
+            <NotificationBell />
             <ThemeToggle />
           </div>
         </div>
       </header>
 
       {/* Main Content */}
-      <main className="max-w-6xl mx-auto px-3 sm:px-6 py-5 sm:py-7 flex-1 w-full space-y-5">
-        {/* Controls Bar: Search */}
-        <div className="flex items-center justify-between gap-3 p-3 rounded-2xl border border-slate-200 dark:border-[#22222A] bg-white/70 dark:bg-[#0E0E14]/70 backdrop-blur-md shadow-card dark:shadow-card-dark">
+      <main className="max-w-6xl mx-auto w-full px-3 sm:px-6 py-4 sm:py-6 pb-24 sm:pb-8 flex-1 space-y-4 sm:space-y-6">
+        {/* Controls Bar: Semester Filter + Search */}
+        <div className="flex flex-col gap-3 p-3 rounded-2xl border border-slate-200 dark:border-[#22222A] bg-white/70 dark:bg-[#0E0E14]/70 backdrop-blur-md shadow-card dark:shadow-card-dark">
+          {/* Semester Filter Pills */}
+          <div className="flex items-center gap-1.5 overflow-x-auto sm:flex-wrap pb-0.5 sm:pb-0 no-scrollbar">
+            <button
+              type="button"
+              onClick={() => setSelectedSemester('ALL')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap flex-shrink-0 ${
+                selectedSemester === 'ALL'
+                  ? 'bg-[#8048A8] text-white shadow-xs'
+                  : 'bg-slate-50 dark:bg-[#14141B] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-[#2A2A34] hover:bg-slate-100 dark:hover:bg-[#1C1C26]'
+              }`}
+            >
+              All Sems
+            </button>
+            {ALL_SEMESTERS.map((sem) => {
+              const isCurrent = user?.current_semester === sem;
+              return (
+                <button
+                  key={sem}
+                  type="button"
+                  onClick={() => setSelectedSemester(sem)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap flex-shrink-0 flex items-center gap-1.5 ${
+                    selectedSemester === sem
+                      ? 'bg-[#8048A8] text-white shadow-xs'
+                      : 'bg-slate-50 dark:bg-[#14141B] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-[#2A2A34] hover:bg-slate-100 dark:hover:bg-[#1C1C26]'
+                  }`}
+                >
+                  <span>Sem {sem}</span>
+                  {isCurrent && (
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        selectedSemester === sem ? 'bg-white' : 'bg-[#8048A8] dark:bg-[#D1A7FF]'
+                      }`}
+                      title="Your Current Semester"
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
           <div className="relative flex-1">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
@@ -188,6 +242,7 @@ export const NoticesPage: React.FC = () => {
         <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 px-1">
           <span className="font-medium">
             Showing <strong className="text-slate-900 dark:text-white">{filteredNotices.length}</strong> notice{filteredNotices.length === 1 ? '' : 's'}
+            {selectedSemester !== 'ALL' ? ` for Sem ${selectedSemester}` : ''}
           </span>
         </div>
 
@@ -221,16 +276,25 @@ export const NoticesPage: React.FC = () => {
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm mb-4">
               {searchQuery
-                ? `No notices match your search "${searchQuery}". Try different keywords.`
+                ? `No notices match your search "${searchQuery}"${selectedSemester !== 'ALL' ? ` in Sem ${selectedSemester}` : ''}.`
+                : selectedSemester !== 'ALL'
+                ? `No notices have been published for Semester ${selectedSemester} yet.`
                 : 'No announcements have been published yet.'}
             </p>
-            {searchQuery && (
+            {(searchQuery || selectedSemester !== 'ALL') && (
               <button
                 type="button"
-                onClick={() => setSearchQuery('')}
+                onClick={() => {
+                  setSearchQuery('');
+                  setSelectedSemester('ALL');
+                }}
                 className="px-3 py-1.5 rounded-xl bg-slate-900 dark:bg-[#1C1C24] text-white text-xs font-semibold cursor-pointer"
               >
-                Clear Search
+                {searchQuery && selectedSemester !== 'ALL'
+                  ? 'Clear Filters'
+                  : searchQuery
+                  ? 'Clear Search'
+                  : 'Show All Sems'}
               </button>
             )}
           </div>
@@ -241,7 +305,10 @@ export const NoticesPage: React.FC = () => {
           {filteredNotices.map((notice) => (
             <div
               key={notice.id}
-              onClick={() => setSelectedNotice(notice)}
+              onClick={() => {
+                activityService.trackItemOpen('Notices', `Opened notice: ${notice.title}`);
+                setSelectedNotice(notice);
+              }}
               className="p-4 sm:p-5 rounded-2xl border border-slate-200/90 dark:border-[#22222E] bg-white/90 dark:bg-[#0E0E14]/90 backdrop-blur-md shadow-card dark:shadow-card-dark hover:border-[#8048A8] dark:hover:border-[#8048A8] hover:shadow-md transition-all cursor-pointer group flex items-center justify-between gap-4"
             >
               <div className="space-y-1.5 min-w-0 flex-1">
@@ -250,6 +317,9 @@ export const NoticesPage: React.FC = () => {
                     <Calendar className="w-3 h-3 text-slate-400" />
                     <span>{formatDateTime(notice.timestamp)}</span>
                   </div>
+                  <span className="inline-flex items-center text-[10px] font-bold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-[#1A1A24] px-2 py-0.5 rounded-full border border-slate-200/70 dark:border-zinc-800">
+                    {notice.semester && notice.semester !== 'ALL' ? `Sem ${notice.semester}` : 'All Sems'}
+                  </span>
                   {((notice.documents && notice.documents.length > 0) || notice.documentUrl) && (
                     <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-purple-600 dark:text-purple-400 bg-purple-50 dark:bg-purple-950/50 px-2 py-0.5 rounded-full border border-purple-200/60 dark:border-purple-800/40">
                       <FileText className="w-2.5 h-2.5" />
@@ -295,9 +365,14 @@ export const NoticesPage: React.FC = () => {
             {/* Modal Header */}
             <div className="p-4 sm:p-5 border-b border-slate-200 dark:border-[#22222A] bg-slate-50/80 dark:bg-[#121218]/80 flex items-start justify-between gap-3">
               <div className="space-y-1.5 min-w-0 flex-1">
-                <div className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400 text-xs">
-                  <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                  <span>{formatDateTime(selectedNotice.timestamp)}</span>
+                <div className="flex items-center gap-2 flex-wrap text-slate-500 dark:text-slate-400 text-xs">
+                  <div className="flex items-center gap-1.5">
+                    <Calendar className="w-3.5 h-3.5 text-slate-400" />
+                    <span>{formatDateTime(selectedNotice.timestamp)}</span>
+                  </div>
+                  <span className="inline-flex items-center text-[10px] font-bold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-[#1A1A24] px-2 py-0.5 rounded-full border border-slate-200/70 dark:border-zinc-800">
+                    {selectedNotice.semester && selectedNotice.semester !== 'ALL' ? `Sem ${selectedNotice.semester}` : 'All Sems'}
+                  </span>
                 </div>
 
                 <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-snug">
@@ -363,12 +438,13 @@ export const NoticesPage: React.FC = () => {
                         <div className="flex items-center gap-2 flex-shrink-0">
                           <button
                             type="button"
-                            onClick={() =>
+                            onClick={() => {
+                              activityService.trackItemOpen('Notices', `Previewed attachment: ${doc.name}`);
                               setPreviewDocument({
                                 name: doc.name,
                                 url: doc.url,
-                              })
-                            }
+                              });
+                            }}
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#8048A8] hover:bg-[#6c3990] text-white text-xs font-semibold shadow-xs transition-all cursor-pointer"
                           >
                             <Eye className="w-3.5 h-3.5" />
@@ -380,6 +456,7 @@ export const NoticesPage: React.FC = () => {
                             target="_blank"
                             rel="noreferrer"
                             download={doc.name}
+                            onClick={() => activityService.trackDownload('Notices', doc.name)}
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-[#1C1C26] hover:bg-slate-100 dark:hover:bg-[#252532] text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-[#2E2E3C] text-xs font-semibold shadow-xs transition-all cursor-pointer"
                           >
                             <Download className="w-3.5 h-3.5" />
@@ -405,9 +482,9 @@ export const NoticesPage: React.FC = () => {
                         href={link.startsWith('http') ? link : `https://${link}`}
                         target="_blank"
                         rel="noreferrer"
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-[#181822] hover:bg-slate-200 dark:hover:bg-[#222230] text-[#8048A8] dark:text-[#D1A7FF] text-xs font-medium border border-slate-200 dark:border-[#262634] transition-all"
+                        className="inline-flex items-center gap-1 max-w-full min-w-0 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-[#181822] hover:bg-slate-200 dark:hover:bg-[#222230] text-[#8048A8] dark:text-[#D1A7FF] text-xs font-medium border border-slate-200 dark:border-[#262634] transition-all"
                       >
-                        <span className="truncate max-w-[280px]">{link}</span>
+                        <span className="truncate min-w-0 flex-1">{link}</span>
                         <ExternalLink className="w-3 h-3 flex-shrink-0" />
                       </a>
                     ))}
@@ -435,38 +512,42 @@ export const NoticesPage: React.FC = () => {
         <div className="fixed inset-0 z-[60] flex items-center justify-center p-2 sm:p-4 bg-black/80 backdrop-blur-sm animate-fade-in">
           <div className="w-full max-w-4xl h-[88vh] bg-white dark:bg-[#0E0E14] border border-slate-200 dark:border-[#282834] rounded-2xl shadow-2xl flex flex-col overflow-hidden">
             {/* Modal Header */}
-            <div className="px-4 py-3 border-b border-slate-200 dark:border-[#22222A] flex items-center justify-between gap-3 bg-slate-50 dark:bg-[#121218]">
-              <div className="flex items-center gap-2 min-w-0">
+            <div className="px-3 sm:px-4 py-3 border-b border-slate-200 dark:border-[#22222A] flex items-center justify-between gap-2 sm:gap-3 bg-slate-50 dark:bg-[#121218]">
+              <div className="flex items-center gap-2 min-w-0 flex-1">
                 <FileText className="w-4 h-4 text-[#8048A8] dark:text-[#D1A7FF] flex-shrink-0" />
                 <span className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white truncate">
                   {previewDocument.name}
                 </span>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5 sm:gap-2 flex-shrink-0">
                 <a
                   href={getDownloadUrl(previewDocument.url)}
                   target="_blank"
                   rel="noreferrer"
                   download={previewDocument.name}
-                  className="px-2.5 py-1 rounded-lg bg-[#8048A8] hover:bg-[#6c3990] text-white text-xs font-semibold flex items-center gap-1 shadow-xs transition-all cursor-pointer"
+                  onClick={() => activityService.trackDownload('Notices', previewDocument.name)}
+                  className="p-1.5 sm:px-2.5 sm:py-1 rounded-lg bg-[#8048A8] hover:bg-[#6c3990] text-white text-xs font-semibold flex items-center gap-1 shadow-xs transition-all cursor-pointer"
+                  title="Download"
                 >
-                  <Download className="w-3 h-3" />
-                  <span>Download</span>
+                  <Download className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
+                  <span className="hidden sm:inline">Download</span>
                 </a>
                 <a
                   href={previewDocument.url}
                   target="_blank"
                   rel="noreferrer"
-                  className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#1A1A22] border border-slate-200 dark:border-[#2A2A34] text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center gap-1 hover:bg-slate-100"
+                  className="p-1.5 sm:px-2.5 sm:py-1 rounded-lg bg-white dark:bg-[#1A1A22] border border-slate-200 dark:border-[#2A2A34] text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center gap-1 hover:bg-slate-100"
+                  title="Open in New Tab"
                 >
-                  <ExternalLink className="w-3 h-3" />
-                  <span>Open in New Tab</span>
+                  <ExternalLink className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
+                  <span className="hidden sm:inline">Open in New Tab</span>
                 </a>
                 <button
                   type="button"
                   onClick={() => setPreviewDocument(null)}
-                  className="p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-[#20202A] text-slate-500 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer"
+                  className="p-1.5 sm:p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-[#20202A] text-slate-500 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer"
+                  title="Close Preview"
                 >
                   <X className="w-4 h-4" />
                 </button>

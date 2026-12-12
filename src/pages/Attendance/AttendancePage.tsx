@@ -14,26 +14,42 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth';
 import { attendanceService } from '../../services/attendance';
-import { StudentAttendanceRecord } from '../../types/attendance';
+import { adminSheetService } from '../../services/adminSheetService';
+import { ATTENDANCE_SCHEME_OPTIONS, StudentAttendanceRecord } from '../../types/attendance';
 import { ThemeToggle } from '../../components/common/ThemeToggle';
+import { NotificationBell } from '../../components/common/NotificationBell';
 import { Button } from '../../components/ui/Button';
 import { LoadingState } from '../../components/common/LoadingState';
 import { SemesterSelector } from '../../components/marks/SemesterSelector';
+import { ALL_SEMESTERS } from '../../config/sheetsConfig';
 import { ROUTES } from '../../utils/constants';
+import { activityService } from '../../services/activityService';
 
 export const AttendancePage: React.FC = () => {
   const { user } = useAuth();
   const navigate = useNavigate();
 
-  // Default to Semester 3 where active attendance is published
-  const [selectedSemester, setSelectedSemester] = useState<number>(3);
+  // Default to student's current semester (or Semester 3)
+  const [selectedSemester, setSelectedSemester] = useState<number>(() => user?.current_semester || 3);
   const selectedUsn = user?.usn || '';
 
-  const [record, setRecord] = useState<StudentAttendanceRecord | null>(null);
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [record, setRecord] = useState<StudentAttendanceRecord | null>(() =>
+    selectedUsn ? attendanceService.getCachedStudentAttendance(selectedUsn, user?.current_semester || 3) : null
+  );
+  const [isLoading, setIsLoading] = useState<boolean>(() =>
+    selectedUsn ? !attendanceService.hasCachedSemesterAttendance(user?.current_semester || 3) : true
+  );
   const [isFadingOut, setIsFadingOut] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [isUnavailable, setIsUnavailable] = useState<boolean>(false);
+  const [schemeVersion, setSchemeVersion] = useState<number>(0);
+
+  useEffect(() => {
+    adminSheetService.fetchLiveSettings(false).catch(() => {});
+    const onSettingsChanged = () => setSchemeVersion((v) => v + 1);
+    window.addEventListener('portal_settings_changed', onSettingsChanged);
+    return () => window.removeEventListener('portal_settings_changed', onSettingsChanged);
+  }, []);
 
   // Search state for filtering subjects in nav bar
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -55,6 +71,12 @@ export const AttendancePage: React.FC = () => {
     };
   }, []);
 
+  useEffect(() => {
+    if (searchQuery.trim()) {
+      activityService.trackSearch('Attendance', searchQuery);
+    }
+  }, [searchQuery]);
+
   // Filtered subjects in active record based on search
   const filteredSubjects = useMemo(() => {
     if (!record?.subjects) return [];
@@ -75,6 +97,7 @@ export const AttendancePage: React.FC = () => {
   }, [record?.subjects, searchQuery]);
 
   const handleSelectSubject = (code: string) => {
+    activityService.trackItemOpen('Attendance', `Viewed subject attendance: ${code} (Sem ${selectedSemester})`);
     setActiveSubjectCode(code);
     setIsSearchOpen(false);
     setTimeout(() => {
@@ -95,30 +118,30 @@ export const AttendancePage: React.FC = () => {
     let isCancelled = false;
 
     const loadAttendance = async () => {
-      setIsLoading(true);
+      const cachedStudent = selectedUsn
+        ? attendanceService.getCachedStudentAttendance(selectedUsn, selectedSemester)
+        : null;
+      if (cachedStudent) {
+        setRecord(cachedStudent);
+        setIsUnavailable(false);
+        setError(null);
+        setIsLoading(false);
+        setIsFadingOut(false);
+        return;
+      }
+
+      const isWarm = attendanceService.hasCachedSemesterAttendance(selectedSemester);
+      if (!isWarm) {
+        setIsLoading(true);
+      }
       setIsFadingOut(false);
       setError(null);
       setIsUnavailable(false);
 
-      if (selectedSemester !== 3) {
-        await new Promise((resolve) => setTimeout(resolve, 250));
-        if (isCancelled) return;
-        setIsFadingOut(true);
-        setTimeout(() => {
-          if (!isCancelled) {
-            setIsLoading(false);
-            setIsFadingOut(false);
-            setIsUnavailable(true);
-            setRecord(null);
-          }
-        }, 180);
-        return;
-      }
-
       try {
         const [res] = await Promise.all([
-          attendanceService.getStudentAttendance(selectedUsn, 3),
-          new Promise((resolve) => setTimeout(resolve, 320)),
+          attendanceService.getStudentAttendance(selectedUsn, selectedSemester),
+          isWarm ? Promise.resolve() : new Promise((resolve) => setTimeout(resolve, 250)),
         ]);
         if (isCancelled) return;
 
@@ -138,13 +161,18 @@ export const AttendancePage: React.FC = () => {
         }
       } finally {
         if (!isCancelled) {
-          setIsFadingOut(true);
-          setTimeout(() => {
-            if (!isCancelled) {
-              setIsLoading(false);
-              setIsFadingOut(false);
-            }
-          }, 180);
+          if (isWarm) {
+            setIsLoading(false);
+            setIsFadingOut(false);
+          } else {
+            setIsFadingOut(true);
+            setTimeout(() => {
+              if (!isCancelled) {
+                setIsLoading(false);
+                setIsFadingOut(false);
+              }
+            }, 180);
+          }
         }
       }
     };
@@ -154,13 +182,13 @@ export const AttendancePage: React.FC = () => {
     return () => {
       isCancelled = true;
     };
-  }, [selectedUsn, selectedSemester]);
+  }, [selectedUsn, selectedSemester, schemeVersion]);
 
   return (
     <div className="min-h-screen bg-transparent text-slate-900 dark:text-slate-100 flex flex-col justify-between selection:bg-[#8048A8]/30">
-      {/* Top Header Bar matching Semester Marks header */}
-      <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#000000]/95 backdrop-blur-md border-b border-slate-200 dark:border-[#222228] px-3 sm:px-6 py-2.5 sm:py-3 transition-colors duration-200">
-        <div className="max-w-6xl mx-auto flex items-center justify-between gap-2 sm:gap-4">
+      {/* Top Header Bar */}
+      <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#000000]/95 backdrop-blur-md border-b border-slate-200 dark:border-[#222228] px-3 sm:px-6 transition-colors duration-200">
+        <div className="max-w-6xl mx-auto h-14 sm:h-[60px] flex items-center justify-between gap-2 sm:gap-4">
           <div className="flex items-center gap-1.5 sm:gap-3 flex-shrink-0">
             <Button
               variant="ghost"
@@ -182,9 +210,12 @@ export const AttendancePage: React.FC = () => {
             </div>
           </div>
 
-          {/* Center: Subject Search in Nav Bar */}
-          <div ref={searchContainerRef} className="relative flex-1 max-w-xs sm:max-w-md mx-1 sm:mx-3">
-            <div className="relative flex items-center">
+          {/* Center: Subject Search in Nav Bar (hidden in Total-Only mode) */}
+          {record?.schemeMode === 'total_only' ? (
+            <div className="flex-1" />
+          ) : (
+          <div ref={searchContainerRef} className="relative flex-1 min-w-0 max-w-xs sm:max-w-md mx-1 sm:mx-3">
+            <div className="relative flex items-center min-w-0">
               <Search className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-400 dark:text-zinc-400 absolute left-3 pointer-events-none" />
               <input
                 type="text"
@@ -206,7 +237,7 @@ export const AttendancePage: React.FC = () => {
                   }
                 }}
                 placeholder="Search subject or code..."
-                className="w-full pl-8 sm:pl-9 pr-8 py-1.5 sm:py-2 text-xs sm:text-sm rounded-full bg-slate-50 dark:bg-[#121217] border border-slate-200 dark:border-[#262630] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-[#8048A8]/40 focus:border-[#8048A8] transition-all shadow-sm"
+                className="w-full min-w-0 pl-8 sm:pl-9 pr-8 py-1.5 sm:py-2 text-xs sm:text-sm rounded-full bg-slate-50 dark:bg-[#121217] border border-slate-200 dark:border-[#262630] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-[#8048A8]/40 focus:border-[#8048A8] transition-all shadow-sm"
               />
               {searchQuery && (
                 <button
@@ -222,7 +253,7 @@ export const AttendancePage: React.FC = () => {
 
             {/* Floating Dropdown Results */}
             {isSearchOpen && searchQuery.trim() && (
-              <div className="absolute top-full left-0 right-0 mt-2 z-50 rounded-2xl bg-white/95 dark:bg-[#0E0E14]/95 backdrop-blur-xl border border-slate-200 dark:border-[#262630] shadow-2xl overflow-hidden max-h-96 overflow-y-auto animate-fade-in divide-y divide-slate-100 dark:divide-[#1C1C24]">
+              <div className="fixed left-3 right-3 top-14 sm:absolute sm:left-0 sm:right-0 sm:top-full sm:mt-2 z-50 rounded-2xl bg-white/95 dark:bg-[#0E0E14]/95 backdrop-blur-xl border border-slate-200 dark:border-[#262630] shadow-2xl overflow-hidden max-h-96 overflow-y-auto animate-fade-in divide-y divide-slate-100 dark:divide-[#1C1C24]">
                 <div className="px-3 py-2 bg-slate-50/80 dark:bg-[#121218] flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
                   <span className="font-semibold">
                     {searchResults.length > 0
@@ -285,21 +316,34 @@ export const AttendancePage: React.FC = () => {
               </div>
             )}
           </div>
+          )}
 
           <div className="flex items-center gap-1.5 sm:gap-2 flex-shrink-0">
+            <NotificationBell />
             <ThemeToggle />
           </div>
         </div>
       </header>
 
       {/* Main Container */}
-      <main className="max-w-6xl mx-auto w-full px-3 sm:px-8 py-4 sm:py-8 pb-24 sm:pb-8 space-y-4 sm:space-y-6 flex-1">
+      <main className="max-w-6xl mx-auto w-full px-3 sm:px-6 py-4 sm:py-6 pb-24 sm:pb-8 space-y-4 sm:space-y-6 flex-1">
         {/* Semester Selection Controls */}
         <SemesterSelector
           currentSemester={selectedSemester}
-          availableSemesters={[1, 2, 3]}
-          badgeText={record?.subjects ? `${record.subjects.length} Total Subjects` : 'Lecture Records'}
-          onSelectSemester={(sem) => setSelectedSemester(sem)}
+          availableSemesters={ALL_SEMESTERS}
+          badgeText={
+            record?.schemeMode === 'total_only'
+              ? 'Total Attendance'
+              : record?.subjects
+              ? `${record.subjects.length} Total Subjects`
+              : 'Lecture Records'
+          }
+          onSelectSemester={(sem) => {
+            if (sem !== selectedSemester) {
+              activityService.trackItemOpen('Attendance', `Switched to Semester ${sem}`);
+            }
+            setSelectedSemester(sem);
+          }}
         />
 
         {isLoading ? (
@@ -375,7 +419,7 @@ export const AttendancePage: React.FC = () => {
 
               {/* Right: Total Avg Card */}
               <div className="flex-shrink-0 flex items-center sm:justify-end">
-                <div className="w-full sm:w-auto p-3.5 sm:px-5 sm:py-3 rounded-2xl bg-amber-500/10 dark:bg-amber-400/10 border-2 border-amber-500/40 dark:border-[#F8D299]/50 shadow-md flex items-center justify-between sm:justify-start gap-4">
+                <div className="w-full sm:w-auto p-3.5 sm:px-5 sm:py-3 rounded-2xl bg-amber-500/10 dark:bg-amber-400/10 border-2 border-amber-500/40 dark:border-[#F8D299]/50 shadow-md flex flex-wrap items-center justify-between sm:justify-start gap-2.5 sm:gap-4">
                   <div className="space-y-0.5">
                     <span className="text-[11px] font-bold uppercase tracking-wider text-amber-700 dark:text-[#F8D299] block">
                       Total Avg
@@ -411,25 +455,74 @@ export const AttendancePage: React.FC = () => {
               </div>
             </div>
 
-            {/* Card Body: Subject Boxes */}
+            {/* Card Body: Total-Only Summary OR Subject Boxes */}
             <div className="p-4 sm:p-6 space-y-4">
-              <div className="flex items-center justify-between flex-wrap gap-2">
-                <h3 className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-                  Subject Attendance Breakdown ({filteredSubjects.length}
-                  {searchQuery.trim() ? ` of ${record.subjects.length}` : ''} Courses)
-                </h3>
-                {searchQuery.trim() && (
-                  <button
-                    type="button"
-                    onClick={handleClearSearch}
-                    className="text-xs font-semibold text-[#8048A8] dark:text-[#D1A7FF] hover:underline"
-                  >
-                    Clear search filter
-                  </button>
-                )}
-              </div>
+              {record.schemeMode === 'total_only' && record.subjects.length === 0 ? (
+                <div className="p-5 sm:p-6 rounded-2xl border border-slate-200/90 dark:border-[#242434] bg-slate-50/70 dark:bg-[#12121A] space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Overall Attendance Summary (
+                      {ATTENDANCE_SCHEME_OPTIONS.find((o) => o.mode === 'total_only')?.title})
+                    </span>
+                    <span className="text-sm font-black text-slate-900 dark:text-white">
+                      {record.totalAverage}%
+                    </span>
+                  </div>
 
-              {filteredSubjects.length === 0 ? (
+                  <div className="w-full h-3 rounded-full bg-slate-200/80 dark:bg-[#1E1E2A] overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all duration-500 ${
+                        record.numericAverage >= 75
+                          ? 'bg-gradient-to-r from-emerald-500 to-teal-400'
+                          : record.numericAverage >= 65
+                          ? 'bg-gradient-to-r from-amber-500 to-amber-300'
+                          : 'bg-gradient-to-r from-rose-500 to-red-400'
+                      }`}
+                      style={{ width: `${Math.min(100, Math.max(0, record.numericAverage))}%` }}
+                    />
+                  </div>
+
+                  {(record.totalAttendedLectures !== undefined ||
+                    record.totalDeliveredLectures !== undefined) && (
+                    <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 dark:text-slate-300">
+                      {record.totalAttendedLectures !== undefined && (
+                        <span>
+                          Attended:{' '}
+                          <strong className="text-slate-900 dark:text-white">
+                            {record.totalAttendedLectures}
+                          </strong>
+                        </span>
+                      )}
+                      {record.totalDeliveredLectures !== undefined && (
+                        <span>
+                          Total Lectures:{' '}
+                          <strong className="text-slate-900 dark:text-white">
+                            {record.totalDeliveredLectures}
+                          </strong>
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <h3 className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                      Subject Attendance Breakdown ({filteredSubjects.length}
+                      {searchQuery.trim() ? ` of ${record.subjects.length}` : ''} Courses)
+                    </h3>
+                    {searchQuery.trim() && (
+                      <button
+                        type="button"
+                        onClick={handleClearSearch}
+                        className="text-xs font-semibold text-[#8048A8] dark:text-[#D1A7FF] hover:underline"
+                      >
+                        Clear search filter
+                      </button>
+                    )}
+                  </div>
+
+                  {filteredSubjects.length === 0 ? (
                 <div className="text-center py-12 px-4 rounded-2xl border border-dashed border-slate-200 dark:border-zinc-800 bg-slate-50/50 dark:bg-[#121217]/50">
                   <Search className="w-8 h-8 mx-auto text-slate-400 dark:text-zinc-600 mb-2" />
                   <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
@@ -469,7 +562,7 @@ export const AttendancePage: React.FC = () => {
                         ref={(el) => {
                           subjectCardRefs.current[sub.code] = el;
                         }}
-                        className={`p-3.5 sm:p-4 rounded-2xl border transition-all duration-200 shadow-sm hover:shadow-md flex flex-col justify-between gap-3 group relative overflow-hidden ${
+                        className={`min-w-0 p-3.5 sm:p-4 rounded-2xl border transition-all duration-200 shadow-sm hover:shadow-md flex flex-col justify-between gap-3 group relative overflow-hidden ${
                           isSelected
                             ? 'ring-2 ring-[#8048A8] dark:ring-[#D1A7FF] shadow-lg border-[#8048A8] dark:border-[#D1A7FF] bg-white dark:bg-[#161622]'
                             : isMdm
@@ -569,7 +662,7 @@ export const AttendancePage: React.FC = () => {
                           <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 pt-0.5 gap-2 flex-wrap">
                             {missedClasses !== undefined && !isElective ? (
                               <>
-                                <span className="truncate">
+                                <span className="truncate min-w-0">
                                   {missedClasses === 0 ? (
                                     <span className="text-emerald-600 dark:text-emerald-400 font-bold inline-flex items-center gap-1">
                                       <CheckCircle2 className="w-3 h-3 flex-shrink-0" />
@@ -604,6 +697,8 @@ export const AttendancePage: React.FC = () => {
                     );
                   })}
                 </div>
+              )}
+                </>
               )}
             </div>
           </div>

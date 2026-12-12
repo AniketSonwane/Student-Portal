@@ -13,12 +13,52 @@ export interface GlobalCourseSearchResult {
   isCompleted: boolean;
 }
 
+const MARKS_CACHE_TTL_MS = 2 * 60 * 1000; // 2 minutes
+
+const marksCache = new Map<number, { data: StudentSemesterMarks[]; timestamp: number }>();
+const inFlightMarks = new Map<
+  number,
+  Promise<{ success: boolean; data?: StudentSemesterMarks[]; error?: string }>
+>();
+
 export const marksService = {
   /**
-   * Fetch all student marks from a semester's Google Sheet Master-Sheet (always live, no caching)
+   * Synchronously check if fresh semester marks exist in memory
+   */
+  hasCachedSemesterMarks(semester: number): boolean {
+    const cached = marksCache.get(semester);
+    return Boolean(cached && Date.now() - cached.timestamp < MARKS_CACHE_TTL_MS);
+  },
+
+  /**
+   * Synchronously read cached student marks if available and fresh
+   */
+  getCachedStudentMarks(usn: string, semester: number = 1): StudentSemesterMarks | null {
+    const cached = marksCache.get(semester);
+    if (!cached || Date.now() - cached.timestamp >= MARKS_CACHE_TTL_MS) return null;
+    const cleanUsn = usn.trim().toUpperCase();
+    return cached.data.find((m) => m.usn.trim().toUpperCase() === cleanUsn) || null;
+  },
+
+  /**
+   * Clear in-memory marks cache (all semesters or a specific one)
+   */
+  clearCache(semester?: number): void {
+    if (typeof semester === 'number') {
+      marksCache.delete(semester);
+      inFlightMarks.delete(semester);
+    } else {
+      marksCache.clear();
+      inFlightMarks.clear();
+    }
+  },
+
+  /**
+   * Fetch all student marks from a semester's Google Sheet Master-Sheet (with short-lived cache & deduplication)
    */
   async fetchSemesterMarks(
-    semester: number
+    semester: number,
+    forceRefresh: boolean = false
   ): Promise<{ success: boolean; data?: StudentSemesterMarks[]; error?: string }> {
     const config = SEMESTER_SHEETS_CONFIG[semester];
     if (!config || !config.spreadsheetId) {
@@ -28,20 +68,57 @@ export const marksService = {
       };
     }
 
-    const sheetName = config.sheetName || 'Master-Sheet';
-    const spreadsheetId = config.spreadsheetId;
+    if (!forceRefresh) {
+      const cached = marksCache.get(semester);
+      if (cached && Date.now() - cached.timestamp < MARKS_CACHE_TTL_MS) {
+        return { success: true, data: cached.data };
+      }
+
+      const existingPromise = inFlightMarks.get(semester);
+      if (existingPromise) {
+        return existingPromise;
+      }
+    }
+
+    const fetchPromise = this._fetchSemesterMarksNetwork(
+      semester,
+      config.spreadsheetId,
+      config.sheetName || 'Master-Sheet',
+      forceRefresh
+    )
+      .then((res) => {
+        if (res.success && res.data) {
+          marksCache.set(semester, { data: res.data, timestamp: Date.now() });
+        }
+        return res;
+      })
+      .finally(() => {
+        inFlightMarks.delete(semester);
+      });
+
+    inFlightMarks.set(semester, fetchPromise);
+    return fetchPromise;
+  },
+
+  async _fetchSemesterMarksNetwork(
+    semester: number,
+    spreadsheetId: string,
+    sheetName: string,
+    forceRefresh: boolean = false
+  ): Promise<{ success: boolean; data?: StudentSemesterMarks[]; error?: string }> {
 
     // Use Vite proxy first in development (avoids CORS), then direct Google Sheets, then Netlify fallback
     const isDev = import.meta.env.DEV;
+    const cbParam = forceRefresh ? `&_cb=${Date.now()}` : '';
     const endpoints = isDev
       ? [
-          `/api/sheets-proxy/spreadsheets/d/${spreadsheetId}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(sheetName)}`,
-          `https://docs.google.com/spreadsheets/d/${spreadsheetId}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(sheetName)}`,
+          `/api/sheets-proxy/spreadsheets/d/${spreadsheetId}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(sheetName)}${cbParam}`,
+          `https://docs.google.com/spreadsheets/d/${spreadsheetId}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(sheetName)}${cbParam}`,
         ]
       : [
-          `https://docs.google.com/spreadsheets/d/${spreadsheetId}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(sheetName)}`,
-          `/.netlify/functions/marks?spreadsheetId=${encodeURIComponent(spreadsheetId)}&sheet=${encodeURIComponent(sheetName)}`,
-          `/api/sheets-proxy/spreadsheets/d/${spreadsheetId}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(sheetName)}`,
+          `https://docs.google.com/spreadsheets/d/${spreadsheetId}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(sheetName)}${cbParam}`,
+          `/.netlify/functions/marks?spreadsheetId=${encodeURIComponent(spreadsheetId)}&sheet=${encodeURIComponent(sheetName)}${cbParam}`,
+          `/api/sheets-proxy/spreadsheets/d/${spreadsheetId}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(sheetName)}${cbParam}`,
         ];
 
     let csvText: string | null = null;
@@ -49,7 +126,7 @@ export const marksService = {
 
     for (const url of endpoints) {
       try {
-        const response = await fetch(url);
+        const response = await fetch(url, forceRefresh ? { cache: 'no-store' } : undefined);
         if (response.ok) {
           const text = await response.text();
           if (text && text.length > 50 && !text.includes('<!DOCTYPE html>')) {
@@ -180,9 +257,10 @@ export const marksService = {
    */
   async getStudentMarks(
     usn: string,
-    semester: number = 1
+    semester: number = 1,
+    forceRefresh: boolean = false
   ): Promise<{ success: boolean; data?: StudentSemesterMarks; error?: string }> {
-    const res = await this.fetchSemesterMarks(semester);
+    const res = await this.fetchSemesterMarks(semester, forceRefresh);
     if (!res.success || !res.data) {
       return {
         success: false,
@@ -209,34 +287,39 @@ export const marksService = {
   },
 
   /**
-   * Get list of semesters where marks exist for a student
+   * Get list of semesters where marks exist for a student (parallelized)
    */
   async getAvailableSemestersForStudent(usn: string): Promise<number[]> {
     const cleanUsn = usn.trim().toUpperCase();
+    const configuredSems = Array.from(SUPPORTED_SEMESTERS).filter(
+      (sem) => Boolean(SEMESTER_SHEETS_CONFIG[sem]?.spreadsheetId)
+    );
+    const responses = await Promise.all(configuredSems.map((sem) => this.fetchSemesterMarks(sem)));
     const available: number[] = [];
-    for (const sem of [1, 2, 3]) {
-      const res = await this.fetchSemesterMarks(sem);
-      if (res.success && res.data) {
-        const found = res.data.some((m) => m.usn.trim().toUpperCase() === cleanUsn);
-        if (found) {
-          available.push(sem);
-        }
+    responses.forEach((res, idx) => {
+      if (res.success && res.data && res.data.some((m) => m.usn.trim().toUpperCase() === cleanUsn)) {
+        available.push(configuredSems[idx]);
       }
-    }
+    });
     return available.length > 0 ? available : [1, 2, 3];
   },
 
   /**
-   * Search courses across all connected semester sheets for a student
+   * Search courses across all connected semester sheets for a student (parallelized)
    */
   async searchAllSemesters(usn: string, query: string): Promise<GlobalCourseSearchResult[]> {
     const trimmed = query.trim().toLowerCase();
     if (!trimmed) return [];
 
     const results: GlobalCourseSearchResult[] = [];
+    const semResponses = await Promise.all(
+      SUPPORTED_SEMESTERS.map(async (sem) => ({
+        sem,
+        res: await this.getStudentMarks(usn, sem),
+      }))
+    );
 
-    for (const sem of SUPPORTED_SEMESTERS) {
-      const res = await this.getStudentMarks(usn, sem);
+    for (const { sem, res } of semResponses) {
       if (res.success && res.data && res.data.subjects) {
         res.data.subjects.forEach((sub) => {
           if (

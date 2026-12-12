@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { useLocation } from 'react-router-dom';
+import { resetAllPageScrollLocks } from '../../utils/scrollLock';
 
 /**
  * ScrollToTop component
@@ -9,6 +10,9 @@ export const ScrollToTop: React.FC = () => {
   const { pathname, search } = useLocation();
 
   useEffect(() => {
+    // Guarantee no stale modal scroll lock persists across navigation
+    resetAllPageScrollLocks();
+
     // Scroll window
     window.scrollTo({
       top: 0,

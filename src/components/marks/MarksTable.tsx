@@ -108,7 +108,7 @@ export const MarksTable: React.FC<MarksTableProps> = ({
       {/* Controls Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 sm:p-4 rounded-xl bg-white/90 dark:bg-[#151621] border border-slate-200 dark:border-[#282A3A] shadow-sm">
         {/* Filter Type Pills - Horizontal swipe on mobile */}
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 sm:pb-0 touch-pan-x">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 sm:pb-0 touch-scroll">
           {(['All', 'Theory', 'Practical', 'Activity'] as const).map((type) => (
             <button
               key={type}
@@ -239,7 +239,7 @@ export const MarksTable: React.FC<MarksTableProps> = ({
 
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-xs sm:text-base font-bold text-slate-900 dark:text-white group-hover:text-[#8048A8] dark:group-hover:text-[#D1A7FF] transition-colors line-clamp-2 leading-snug">
+                      <span className="text-xs sm:text-base font-bold text-slate-900 dark:text-white group-hover:text-[#8048A8] dark:group-hover:text-[#D1A7FF] transition-colors line-clamp-2 break-words leading-snug">
                         {subject.name}
                       </span>
                       {['WFBFD', 'WFBFDL', 'DEFM', 'DEFML', 'BE', 'BA'].includes(subject.code) && (
@@ -363,7 +363,7 @@ export const MarksTable: React.FC<MarksTableProps> = ({
 
                   {/* Summary note below breakdown */}
                   {(subject.credits || subject.creditPoints) && (
-                    <div className="mt-2.5 sm:mt-3 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-200/60 dark:border-zinc-800/60 flex items-center justify-end text-[11px] text-slate-500 dark:text-slate-400 gap-2 font-mono">
+                    <div className="mt-2.5 sm:mt-3 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-200/60 dark:border-zinc-800/60 flex flex-wrap items-center justify-end text-[11px] text-slate-500 dark:text-slate-400 gap-2 font-mono">
                       {subject.credits && (
                         <span>
                           Credits: <strong className="text-slate-700 dark:text-slate-200">{subject.credits}</strong>

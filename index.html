@@ -3,11 +3,17 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover" />
+    <meta id="theme-color-meta" name="theme-color" content="#ffffff" />
     <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)" />
     <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Student Portal" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="application-name" content="Student Portal" />
     <title>Student Portal | by Anixss</title>
     <meta name="description" content="Student portal for viewing semester marks, attendance, and academic profiles." />
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -15,7 +21,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     <script src="https://accounts.google.com/gsi/client" async defer></script>
   </head>
-  <body class="bg-[#F8F9FA] dark:bg-black text-slate-900 dark:text-slate-100 font-sans antialiased min-h-screen transition-colors duration-200 overflow-x-hidden selection:bg-[#8048A8]/30">
+  <body class="bg-[#F8F9FA] dark:bg-black text-slate-900 dark:text-slate-100 font-sans antialiased min-h-[100dvh] transition-colors duration-200 selection:bg-[#8048A8]/30">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

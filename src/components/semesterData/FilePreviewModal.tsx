@@ -14,6 +14,8 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { SemesterDriveFile, SemesterFileType } from '../../services/semesterData';
+import { activityService } from '../../services/activityService';
+import { usePageScrollLock } from '../../utils/scrollLock';
 
 interface FilePreviewModalProps {
   file: SemesterDriveFile | null;
@@ -25,6 +27,8 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({ file, onClos
   const [isLoading, setIsLoading] = useState(true);
   const [hasError, setHasError] = useState(false);
 
+  usePageScrollLock(Boolean(file));
+
   // Close on Escape key press
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -33,11 +37,9 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({ file, onClos
       }
     };
     if (file) {
-      document.body.style.overflow = 'hidden';
       window.addEventListener('keydown', handleKeyDown);
     }
     return () => {
-      document.body.style.overflow = '';
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [file, onClose]);
@@ -112,15 +114,15 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({ file, onClos
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header Bar */}
-        <div className="flex items-center justify-between px-4 py-3 sm:px-5 sm:py-3.5 border-b border-slate-200 dark:border-[#222434] bg-slate-50/80 dark:bg-[#10111A]/90 backdrop-blur-md flex-shrink-0">
-          <div className="flex items-center gap-3 min-w-0 pr-2">
+        <div className="flex items-center justify-between gap-2 px-3.5 py-3 sm:px-5 sm:py-3.5 border-b border-slate-200 dark:border-[#222434] bg-slate-50/80 dark:bg-[#10111A]/90 backdrop-blur-md flex-shrink-0">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
             <div className="w-9 h-9 rounded-xl bg-slate-900 dark:bg-[#1C1D2A] border border-slate-800 dark:border-[#2E3044] flex items-center justify-center text-white flex-shrink-0">
               <IconComponent className="w-4 h-4 text-[#F8D299]" />
             </div>
 
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2 flex-wrap">
-                <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+                <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate max-w-full">
                   {file.topic}
                 </h3>
                 <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-[#8048A8]/10 text-[#8048A8] dark:text-[#D1A7FF] border border-[#8048A8]/20">
@@ -146,6 +148,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({ file, onClos
               download={file.name}
               target="_blank"
               rel="noopener noreferrer"
+              onClick={() => activityService.trackDownload('Semester Data', `${file.name} (${file.subject})`)}
               className="p-1.5 sm:px-2.5 sm:py-1.5 rounded-xl bg-[#8048A8] hover:bg-[#6c3990] text-white text-xs font-semibold flex items-center gap-1.5 transition-colors shadow-sm"
               title="Download File"
             >

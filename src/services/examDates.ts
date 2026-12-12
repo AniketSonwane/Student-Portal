@@ -233,11 +233,69 @@ export const parseExamDatesCSV = (csvText: string): ExamDateItem[] => {
   return sortExamsByDateAndCompletion(items);
 };
 
+const EXAM_DATES_CACHE_TTL_MS = 2 * 60 * 1000; // 2 minutes
+let examDatesMemoryCache: { data: ExamDateItem[]; timestamp: number } | null = null;
+let inFlightExamDates: Promise<ExamDatesResponse> | null = null;
+
 export const examDatesService = {
   /**
-   * Fetch all exam dates directly from Google Sheets (NO cache, NO localStorage).
+   * Synchronously check if fresh exam dates exist in memory
    */
-  async fetchExamDates(semester?: number, _forceRefresh?: boolean): Promise<ExamDatesResponse> {
+  hasCachedExamDates(): boolean {
+    return Boolean(examDatesMemoryCache && Date.now() - examDatesMemoryCache.timestamp < EXAM_DATES_CACHE_TTL_MS);
+  },
+
+  /**
+   * Synchronously get cached exam dates if available and fresh
+   */
+  getCachedExamDates(semester?: number): ExamDateItem[] | null {
+    if (!examDatesMemoryCache || Date.now() - examDatesMemoryCache.timestamp >= EXAM_DATES_CACHE_TTL_MS) {
+      return null;
+    }
+    return semester
+      ? examDatesMemoryCache.data.filter((e) => e.semester === semester)
+      : examDatesMemoryCache.data;
+  },
+
+  /**
+   * Fetch all exam dates from Google Sheets (with short-lived memory cache & deduplication).
+   */
+  async fetchExamDates(semester?: number, forceRefresh = false): Promise<ExamDatesResponse> {
+    if (!forceRefresh && examDatesMemoryCache && Date.now() - examDatesMemoryCache.timestamp < EXAM_DATES_CACHE_TTL_MS) {
+      const data = semester
+        ? examDatesMemoryCache.data.filter((e) => e.semester === semester)
+        : examDatesMemoryCache.data;
+      return { success: true, data };
+    }
+
+    if (!forceRefresh && inFlightExamDates) {
+      const res = await inFlightExamDates;
+      if (res.success && res.data && semester) {
+        return { ...res, data: res.data.filter((e) => e.semester === semester) };
+      }
+      return res;
+    }
+
+    const fetchPromise = this._fetchExamDatesNetwork()
+      .then((res) => {
+        if (res.success && res.data) {
+          examDatesMemoryCache = { data: res.data, timestamp: Date.now() };
+        }
+        return res;
+      })
+      .finally(() => {
+        inFlightExamDates = null;
+      });
+
+    inFlightExamDates = fetchPromise;
+    const result = await fetchPromise;
+    if (result.success && result.data && semester) {
+      return { ...result, data: result.data.filter((e) => e.semester === semester) };
+    }
+    return result;
+  },
+
+  async _fetchExamDatesNetwork(): Promise<ExamDatesResponse> {
     const sheetId = EXAM_DATES_SPREADSHEET_ID;
     if (sheetId && sheetId.trim().length > 5) {
       const endpoints = [
@@ -261,10 +319,9 @@ export const examDatesService = {
             const csvText = await res.text();
             if (csvText && csvText.length > 50 && !csvText.includes('<!DOCTYPE html>')) {
               const parsed = parseExamDatesCSV(csvText);
-              const data = semester ? parsed.filter((e) => e.semester === semester) : parsed;
               return {
                 success: true,
-                data,
+                data: parsed,
               };
             }
           }
@@ -314,6 +371,7 @@ export const examDatesService = {
       // Direct sync to Google Sheet via Apps Script backend
       const { adminSheetService } = await import('./adminSheetService');
       const syncRes = await adminSheetService.addExamDateToSheet(newItem);
+      this.clearCache();
 
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('exam_dates_updated', { detail: newItem }));
@@ -361,6 +419,7 @@ export const examDatesService = {
 
       const { adminSheetService } = await import('./adminSheetService');
       const syncRes = await adminSheetService.updateExamDateInSheet(originalExam, updatedItem);
+      this.clearCache();
 
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('exam_dates_updated', { detail: updatedItem }));
@@ -379,6 +438,7 @@ export const examDatesService = {
     try {
       const { adminSheetService } = await import('./adminSheetService');
       const syncRes = await adminSheetService.deleteExamDateFromSheet(id, examItem);
+      this.clearCache();
 
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('exam_dates_updated', { detail: { deletedId: id } }));
@@ -394,6 +454,8 @@ export const examDatesService = {
    * Clear any legacy exam caches from browser storage
    */
   clearCache() {
+    examDatesMemoryCache = null;
+    inFlightExamDates = null;
     if (typeof localStorage !== 'undefined') {
       try {
         const keysToRemove: string[] = [];

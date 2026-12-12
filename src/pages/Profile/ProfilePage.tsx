@@ -14,12 +14,16 @@ import {
   Linkedin,
   ExternalLink,
   Check,
-  Copy
+  Copy,
+  Edit3,
+  CheckCircle2,
 } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth';
 import { ThemeToggle } from '../../components/common/ThemeToggle';
+import { NotificationBell } from '../../components/common/NotificationBell';
 import { Button } from '../../components/ui/Button';
 import { LoadingState } from '../../components/common/LoadingState';
+import { EditProfileModal } from '../../components/profile/EditProfileModal';
 import { ROUTES } from '../../utils/constants';
 import { profileService } from '../../services/profile';
 
@@ -51,7 +55,7 @@ export const ProfilePage: React.FC = () => {
   const { user, updateUser } = useAuth();
   const navigate = useNavigate();
 
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isLoading, setIsLoading] = useState<boolean>(() => !user);
   const [isFadingOut, setIsFadingOut] = useState<boolean>(false);
 
   // Fetch live student profile directly from Google Sheet silently in the background
@@ -63,11 +67,7 @@ export const ProfilePage: React.FC = () => {
         return;
       }
       try {
-        // Enforce a smooth 350ms transition window to prevent jarring micro-flashes
-        const [liveStudent] = await Promise.all([
-          profileService.getStudentByUsn(user.usn, true),
-          new Promise((resolve) => setTimeout(resolve, 350)),
-        ]);
+        const liveStudent = await profileService.getStudentByUsn(user.usn, true);
         if (liveStudent && isMounted) {
           if (user?.profile_image && !liveStudent.profile_image) {
             liveStudent.profile_image = user.profile_image;
@@ -78,13 +78,8 @@ export const ProfilePage: React.FC = () => {
         console.warn('Could not sync profile directly from Google Sheet:', err);
       } finally {
         if (isMounted) {
-          setIsFadingOut(true);
-          setTimeout(() => {
-            if (isMounted) {
-              setIsLoading(false);
-              setIsFadingOut(false);
-            }
-          }, 180);
+          setIsLoading(false);
+          setIsFadingOut(false);
         }
       }
     };
@@ -97,6 +92,8 @@ export const ProfilePage: React.FC = () => {
 
   // State for copy feedback
   const [copiedField, setCopiedField] = useState<string | null>(null);
+  const [isEditModalOpen, setIsEditModalOpen] = useState(false);
+  const [editSuccessMsg, setEditSuccessMsg] = useState<string | null>(null);
 
 
   const copyToClipboard = (text: string, fieldName: string) => {
@@ -107,10 +104,10 @@ export const ProfilePage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-transparent text-slate-900 dark:text-slate-100 transition-colors duration-200">
+    <div className="min-h-screen bg-transparent text-slate-900 dark:text-slate-100 flex flex-col justify-between transition-colors duration-200">
       {/* Top Header */}
-      <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#000000]/95 backdrop-blur-md border-b border-slate-200 dark:border-[#222228] px-3 sm:px-8 py-2.5 sm:py-3.5">
-        <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
+      <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#000000]/95 backdrop-blur-md border-b border-slate-200 dark:border-[#222228] px-3 sm:px-6 transition-colors duration-200">
+        <div className="max-w-6xl mx-auto h-14 sm:h-[60px] flex items-center justify-between gap-2 sm:gap-4">
           {/* Left: Back to Dashboard */}
           <div className="flex items-center gap-2 sm:gap-3">
             <Button
@@ -133,15 +130,25 @@ export const ProfilePage: React.FC = () => {
             </div>
           </div>
 
-          {/* Right: Theme Toggle */}
-          <div className="flex items-center gap-2">
+          {/* Right: Edit Profile, Notification Bell & Theme Toggle */}
+          <div className="flex items-center gap-1.5 sm:gap-2 flex-shrink-0">
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => setIsEditModalOpen(true)}
+              leftIcon={<Edit3 className="w-3.5 h-3.5" />}
+              className="px-2.5 sm:px-3.5 py-1.5 text-xs bg-[#8048A8] hover:bg-[#6f3796] text-white min-h-[36px] touch-manipulation"
+            >
+              <span>Edit Profile</span>
+            </Button>
+            <NotificationBell />
             <ThemeToggle />
           </div>
         </div>
       </header>
 
       {/* Main Profile Content Layout */}
-      <main className="max-w-4xl mx-auto px-3 sm:px-8 py-4 sm:py-8 pb-24 sm:pb-8">
+      <main className="max-w-6xl mx-auto w-full px-3 sm:px-6 py-4 sm:py-6 pb-24 sm:pb-8 space-y-4 sm:space-y-6 flex-1">
         {isLoading ? (
           <div
             className={`bg-white/80 dark:bg-[#0E0E14]/80 backdrop-blur-xl rounded-3xl border border-slate-200 dark:border-[#1F1F28] p-12 text-center shadow-lg ${
@@ -152,10 +159,16 @@ export const ProfilePage: React.FC = () => {
           </div>
         ) : (
           <div className="space-y-4 sm:space-y-5">
+            {editSuccessMsg && (
+              <div className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/40 text-emerald-800 dark:text-emerald-200 text-xs font-semibold flex items-center gap-2 shadow-xs animate-fade-in">
+                <CheckCircle2 className="w-4 h-4 text-emerald-500 flex-shrink-0" />
+                <span>{editSuccessMsg}</span>
+              </div>
+            )}
             {/* ROW 1: User Image + Name, Age, USN Card */}
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-3.5 sm:gap-4 items-stretch animate-card-slide-1">
               {/* User Image Box */}
-              <div className="sm:col-span-4 bg-white/95 dark:bg-[#0A0A0E] border border-slate-200 dark:border-[#222228] rounded-2xl p-5 flex flex-col items-center justify-center text-center shadow-card dark:shadow-card-dark relative group overflow-hidden">
+              <div className="min-w-0 sm:col-span-4 bg-white/95 dark:bg-[#0A0A0E] border border-slate-200 dark:border-[#222228] rounded-2xl p-5 flex flex-col items-center justify-center text-center shadow-card dark:shadow-card-dark relative group overflow-hidden">
                 <div className="absolute top-0 left-0 right-0 h-[2px] bg-gradient-to-r from-[#8048A8] to-[#F8D299] opacity-80" />
                 <div className="relative flex-shrink-0">
                   {user?.profile_image ? (
@@ -174,45 +187,45 @@ export const ProfilePage: React.FC = () => {
               </div>
 
               {/* Name, Age, USN Card */}
-              <div className="sm:col-span-8 bg-white/95 dark:bg-[#0A0A0E] border border-slate-200 dark:border-[#222228] rounded-2xl p-5 sm:p-6 shadow-card dark:shadow-card-dark flex flex-col justify-between relative overflow-hidden">
+              <div className="min-w-0 sm:col-span-8 bg-white/95 dark:bg-[#0A0A0E] border border-slate-200 dark:border-[#222228] rounded-2xl p-5 sm:p-6 shadow-card dark:shadow-card-dark flex flex-col justify-between relative overflow-hidden">
                 <div className="absolute top-0 left-0 right-0 h-[2px] bg-gradient-to-r from-[#8048A8] to-[#F8D299] opacity-80" />
 
-                <div className="space-y-3">
+                <div className="space-y-3 min-w-0">
                   {/* Name */}
-                  <div>
+                  <div className="min-w-0">
                     <span className="text-[10px] sm:text-[11px] font-semibold text-slate-400 dark:text-zinc-500 uppercase tracking-wider block mb-0.5">
                       Name
                     </span>
-                    <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+                    <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white break-words">
                       {displayValue(user?.name)}
                     </h2>
                   </div>
 
                   {/* Age, USN & CGPA Row */}
-                  <div className="grid grid-cols-3 gap-3 pt-1 border-t border-slate-100 dark:border-[#1E1E26]">
-                    <div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3 pt-1 border-t border-slate-100 dark:border-[#1E1E26]">
+                    <div className="min-w-0">
                       <span className="text-[10px] sm:text-[11px] font-semibold text-slate-400 dark:text-zinc-500 uppercase tracking-wider block mb-0.5">
                         Age
                       </span>
-                      <p className="text-base sm:text-lg font-bold text-slate-800 dark:text-slate-100 font-mono">
+                      <p className="text-sm sm:text-lg font-bold text-slate-800 dark:text-slate-100 font-mono truncate">
                         {displayValue(user?.age)} {hasValidValue(user?.age) && <span className="text-xs font-normal text-slate-500">Yrs</span>}
                       </p>
                     </div>
 
-                    <div>
+                    <div className="min-w-0">
                       <span className="text-[10px] sm:text-[11px] font-semibold text-slate-400 dark:text-zinc-500 uppercase tracking-wider block mb-0.5">
                         USN
                       </span>
-                      <p className="text-base sm:text-lg font-bold text-[#8048A8] dark:text-[#D1A7FF] font-mono tracking-wider">
+                      <p className="text-sm sm:text-lg font-bold text-[#8048A8] dark:text-[#D1A7FF] font-mono tracking-wider break-all">
                         {displayValue(user?.usn)}
                       </p>
                     </div>
 
-                    <div>
+                    <div className="min-w-0 col-span-2 sm:col-span-1">
                       <span className="text-[10px] sm:text-[11px] font-semibold text-slate-400 dark:text-zinc-500 uppercase tracking-wider block mb-0.5">
                         CGPA
                       </span>
-                      <p className="text-base sm:text-lg font-bold text-[#F8D299] font-mono">
+                      <p className="text-sm sm:text-lg font-bold text-[#F8D299] font-mono">
                         {hasValidValue(user?.cgpa) ? user?.cgpa : 'NA'}
                       </p>
                     </div>
@@ -225,20 +238,32 @@ export const ProfilePage: React.FC = () => {
               </div>
             </div>
 
-            {/* ROW 2: DOB, POB, Category, Blood Group Card */}
+            {/* ROW 2: Gender, DOB, Category, Blood Group, POB Card */}
             <div className="bg-white/95 dark:bg-[#0A0A0E] border border-slate-200 dark:border-[#222228] rounded-2xl p-5 sm:p-6 shadow-card dark:shadow-card-dark relative overflow-hidden animate-card-slide-2">
               <div className="absolute top-0 left-0 right-0 h-[2px] bg-gradient-to-r from-transparent via-[#8048A8] to-transparent opacity-80" />
 
               <div className="flex items-center justify-between mb-4">
                 <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-zinc-400 flex items-center gap-1.5">
                   <Calendar className="w-3.5 h-3.5 text-[#8048A8] dark:text-[#D1A7FF]" />
-                  Personal & Demographic Details
+                  Personal &amp; Demographic Details
                 </span>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5 sm:gap-4">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5 sm:gap-4">
+                {/* Gender */}
+                <div className="min-w-0 p-3 sm:p-3.5 rounded-xl bg-slate-50 dark:bg-[#121217] border border-slate-200/80 dark:border-[#222228] hover:border-[#8048A8]/40 transition-colors">
+                  <div className="flex items-center gap-1.5 text-slate-500 dark:text-zinc-400 mb-1">
+                    <User className="w-3.5 h-3.5 text-sky-500" />
+                    <span className="text-[10px] font-semibold uppercase tracking-wider">Gender</span>
+                  </div>
+                  <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
+                    {displayValue(user?.gender)}
+                  </p>
+                  <span className="text-[10px] text-slate-400">Student Identity</span>
+                </div>
+
                 {/* DOB */}
-                <div className="p-3 sm:p-3.5 rounded-xl bg-slate-50 dark:bg-[#121217] border border-slate-200/80 dark:border-[#222228] hover:border-[#8048A8]/40 transition-colors">
+                <div className="min-w-0 p-3 sm:p-3.5 rounded-xl bg-slate-50 dark:bg-[#121217] border border-slate-200/80 dark:border-[#222228] hover:border-[#8048A8]/40 transition-colors">
                   <div className="flex items-center gap-1.5 text-slate-500 dark:text-zinc-400 mb-1">
                     <Calendar className="w-3.5 h-3.5 text-[#8048A8] dark:text-[#D1A7FF]" />
                     <span className="text-[10px] font-semibold uppercase tracking-wider">DOB</span>
@@ -249,20 +274,8 @@ export const ProfilePage: React.FC = () => {
                   <span className="text-[10px] text-slate-400">Date of Birth</span>
                 </div>
 
-                {/* POB / Address */}
-                <div className="p-3 sm:p-3.5 rounded-xl bg-slate-50 dark:bg-[#121217] border border-slate-200/80 dark:border-[#222228] hover:border-[#8048A8]/40 transition-colors">
-                  <div className="flex items-center gap-1.5 text-slate-500 dark:text-zinc-400 mb-1">
-                    <MapPin className="w-3.5 h-3.5 text-[#F8D299]" />
-                    <span className="text-[10px] font-semibold uppercase tracking-wider">POB / Address</span>
-                  </div>
-                  <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
-                    {displayValue(user?.pob || user?.address)}
-                  </p>
-                  <span className="text-[10px] text-slate-400">Place of Birth / City</span>
-                </div>
-
                 {/* Category */}
-                <div className="p-3 sm:p-3.5 rounded-xl bg-slate-50 dark:bg-[#121217] border border-slate-200/80 dark:border-[#222228] hover:border-[#8048A8]/40 transition-colors">
+                <div className="min-w-0 p-3 sm:p-3.5 rounded-xl bg-slate-50 dark:bg-[#121217] border border-slate-200/80 dark:border-[#222228] hover:border-[#8048A8]/40 transition-colors">
                   <div className="flex items-center gap-1.5 text-slate-500 dark:text-zinc-400 mb-1">
                     <Tag className="w-3.5 h-3.5 text-emerald-500" />
                     <span className="text-[10px] font-semibold uppercase tracking-wider">Category</span>
@@ -274,7 +287,7 @@ export const ProfilePage: React.FC = () => {
                 </div>
 
                 {/* Blood Group */}
-                <div className="p-3 sm:p-3.5 rounded-xl bg-slate-50 dark:bg-[#121217] border border-slate-200/80 dark:border-[#222228] hover:border-[#8048A8]/40 transition-colors">
+                <div className="min-w-0 p-3 sm:p-3.5 rounded-xl bg-slate-50 dark:bg-[#121217] border border-slate-200/80 dark:border-[#222228] hover:border-[#8048A8]/40 transition-colors">
                   <div className="flex items-center gap-1.5 text-slate-500 dark:text-zinc-400 mb-1">
                     <Droplet className="w-3.5 h-3.5 text-rose-500" />
                     <span className="text-[10px] font-semibold uppercase tracking-wider">Blood Group</span>
@@ -283,6 +296,18 @@ export const ProfilePage: React.FC = () => {
                     {displayValue(user?.blood_group)}
                   </p>
                   <span className="text-[10px] text-slate-400">Medical Record</span>
+                </div>
+
+                {/* POB / Address */}
+                <div className="min-w-0 col-span-2 sm:col-span-2 lg:col-span-1 p-3 sm:p-3.5 rounded-xl bg-slate-50 dark:bg-[#121217] border border-slate-200/80 dark:border-[#222228] hover:border-[#8048A8]/40 transition-colors">
+                  <div className="flex items-center gap-1.5 text-slate-500 dark:text-zinc-400 mb-1">
+                    <MapPin className="w-3.5 h-3.5 text-[#F8D299]" />
+                    <span className="text-[10px] font-semibold uppercase tracking-wider">POB / Address</span>
+                  </div>
+                  <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
+                    {displayValue(user?.pob || user?.address)}
+                  </p>
+                  <span className="text-[10px] text-slate-400">Place of Birth / City</span>
                 </div>
               </div>
             </div>
@@ -301,7 +326,7 @@ export const ProfilePage: React.FC = () => {
               {/* Contact List */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 sm:gap-4 mb-4">
                 {/* College Mail */}
-                <div className="p-3 sm:p-3.5 rounded-xl bg-slate-50 dark:bg-[#121217] border border-slate-200/80 dark:border-[#222228] flex flex-col justify-between group">
+                <div className="min-w-0 p-3 sm:p-3.5 rounded-xl bg-slate-50 dark:bg-[#121217] border border-slate-200/80 dark:border-[#222228] flex flex-col justify-between group">
                   <div className="flex items-center justify-between mb-1">
                     <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400 flex items-center gap-1">
                       <Mail className="w-3 h-3 text-[#8048A8] dark:text-[#D1A7FF]" />
@@ -324,7 +349,7 @@ export const ProfilePage: React.FC = () => {
                 </div>
 
                 {/* Personal Mail */}
-                <div className="p-3 sm:p-3.5 rounded-xl bg-slate-50 dark:bg-[#121217] border border-slate-200/80 dark:border-[#222228] flex flex-col justify-between group">
+                <div className="min-w-0 p-3 sm:p-3.5 rounded-xl bg-slate-50 dark:bg-[#121217] border border-slate-200/80 dark:border-[#222228] flex flex-col justify-between group">
                   <div className="flex items-center justify-between mb-1">
                     <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400 flex items-center gap-1">
                       <Mail className="w-3 h-3 text-sky-500" />
@@ -347,7 +372,7 @@ export const ProfilePage: React.FC = () => {
                 </div>
 
                 {/* Phone Number */}
-                <div className="p-3 sm:p-3.5 rounded-xl bg-slate-50 dark:bg-[#121217] border border-slate-200/80 dark:border-[#222228] flex flex-col justify-between group">
+                <div className="min-w-0 p-3 sm:p-3.5 rounded-xl bg-slate-50 dark:bg-[#121217] border border-slate-200/80 dark:border-[#222228] flex flex-col justify-between group">
                   <div className="flex items-center justify-between mb-1">
                     <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400 flex items-center gap-1">
                       <Phone className="w-3 h-3 text-emerald-500" />
@@ -476,6 +501,18 @@ export const ProfilePage: React.FC = () => {
         </div>
         )}
       </main>
+
+      <EditProfileModal
+        isOpen={isEditModalOpen}
+        user={user}
+        onClose={() => setIsEditModalOpen(false)}
+        onSubmitted={(created) => {
+          setEditSuccessMsg(
+            `Submitted ${created.length} profile update request${created.length === 1 ? '' : 's'} to the administrator for approval.`
+          );
+          setTimeout(() => setEditSuccessMsg(null), 6000);
+        }}
+      />
     </div>
   );
 };

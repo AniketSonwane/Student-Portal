@@ -1,6 +1,6 @@
 # 🧠 Project Memory & Technical Knowledge Base
-**Repository / Workspace**: `Student-Portal V4`  
-**Last Updated**: November 2026  
+**Repository / Workspace**: `Student-Portal V5`  
+**Last Updated**: December 2026  
 **Purpose**: Comprehensive technical reference for future developers and AI agents. Read this file before inspecting or modifying code to avoid redundant scans and architectural mistakes.
 
 ---
@@ -53,7 +53,8 @@
 ### 3. Institutional Admin Control Center
 | Path | Purpose |
 | :--- | :--- |
-| `src/pages/Admin/AdminPortalPage.tsx` | Core Admin Dashboard. Contains login audit logs, student roster, blocked users manager, notices manager, exam timetable, exam dates, semester files, and portal lock switch. |
+| `src/pages/Admin/AdminPortalPage.tsx` | Core Admin Dashboard. Contains login audit logs, student roster, 17 management tools (Timetable, Classes Status, Exam Schedule, Exam Seating, Assignments, Academic Calendar, Notices, Live Notifications, Semester Files, Events, Faculty Directory, Change Requests, Block User, Portal Sections, Attendance DB, System Health, Portal Statistics), and portal lock switch. |
+| `src/components/admin/` | Modular Admin modals: `AdminAcademicCalendarModal`, `AdminAnalyticsModal`, `AdminAssignmentsModal`, `AdminAttendanceDatabaseModal`, `AdminEventsModal`, `AdminFacultyDirectoryModal`, `AdminNotificationsModal`, `AdminScheduleStatusModal`, `AdminSeatingModal`, `AdminSystemHealthModal`, `AdminSavingOverlay`, `StudentActivityModal`. |
 | `src/services/adminSheetService.ts` | Communicates with the Admin Google Sheet (`Logins`, `ChangeRequests`, `Settings`, `BlockedUsers`). Implements GViz CSV fast-path with `&_cb=${Date.now()}` cache busting and 5-minute reconciliation buffer. |
 | `src/types/admin.ts` | Interfaces for `LoginLog`, `ChangeRequest`, `PortalSettings`, `BlockedUser`, `AdminStats`. |
 
@@ -67,11 +68,19 @@
 ### 5. Academic Data & Services
 | Path | Purpose |
 | :--- | :--- |
-| `src/services/marks.ts` | Parses Sem 1, Sem 2, Sem 3 marks from Google Sheets via GViz CSV; calculates SGPA/CGPA, credits, grades. |
-| `src/services/attendance.ts` | Fetches attendance percentages and lecture delivery metrics per subject. |
-| `src/services/timetable.ts` | Weekly timetable data and day-by-day periods. |
-| `src/services/examDates.ts` | Scheduled CAE-1, CAE-2, and ESE examination dates. |
-| `src/services/semesterData.ts` | Fetches study materials directly from semester Google Drive folders. |
+| `src/services/marks.ts` | Parses Sem 1–8 marks (`Master-Sheet` & subject-wise tabs) from Google Sheets via GViz CSV; calculates SGPA/CGPA, credits, grades, and supports subject-sheet mark updates. |
+| `src/services/attendance.ts` | Fetches Sem 1–8 attendance across 3 schemes (`TLN`, `TL`, `T`) configured via Admin Settings (`attendance_format`). |
+| `src/services/timetable.ts` | Weekly timetable data (Sem 1–8) and day-by-day periods. |
+| `src/services/examDates.ts` | Scheduled Unit Test, CAE-1, CAE-2, and ESE examination dates (Sem 1–8). |
+| `src/services/semesterData.ts` | Fetches & uploads Semester Data files (`Sem 1–8`) with automatic parent-folder discovery (`SEMESTER_DATA_ROOT_FOLDER_ID`) + Apps Script `ENSURE_SEMESTER_FOLDERS`. |
+| `src/services/studyMaterialService.ts` | Fetches nested Study Material folders & files (`Sem 1–8`) via Drive v3 API / Apps Script with search and multi-file download. |
+| `src/services/academicCalendarService.ts` | Semester-wise Academic Calendar dates, holidays, and exams; `LiveScheduleWidget` checks holiday dates automatically. |
+| `src/services/eventsService.ts` | Campus events, hackathons, and competitions. |
+| `src/services/facultyService.ts` | Semester-wise Faculty Directory (name, subject, contact, seating room, batch). |
+| `src/services/seatingService.ts` | Exam Seating management (PDF/Excel parser, MDM/OE mapping, Unit Test / CAE-1 / CAE-2 / ESE, roll-wise seating). |
+| `src/services/assignmentsService.ts` | Semester-wise Assignments & Deadlines with optional links to Semester Data files. |
+| `src/services/systemHealthService.ts` | Live connectivity diagnostics for Apps Script, Core Sheets, Marks (1–8), Attendance (1–8), and Drive folders. |
+| `src/services/activityAnalyticsService.ts` | Aggregates student `.jsonl` activity logs for most used sections, top downloads, top searches, and active students/devices. |
 | `src/services/profile.ts` | Fetches and caches the full enrolled student directory from the Profile Sheet. |
 | `src/services/sheetParser.ts` | Robust RFC 4180 compliant CSV parser with quote escaping support for GViz CSV outputs. |
 
@@ -133,3 +142,46 @@
   ```powershell
   git grep -E "1[a-zA-Z0-9_-]{25,}" src/
   ```
+
+---
+
+## 📐 Canonical Navbar & Section Layout Standard (MUST FOLLOW ON ALL STUDENT PAGES)
+
+Every authenticated student section page (`DashboardPage`, `MarksPage`, `AttendancePage`, `TimetablePage`, `ExamDatesPage`, `NoticesPage`, `SemesterDataPage`, `ProfilePage`, `SettingsPage`) and `AdminInspectionBanner` **must** use the exact same header height, horizontal container width, and padding so navigating between sections never shifts the navbar or content edges:
+
+1. **Sticky Top Navigation Bar (`<header>`)**:
+   - Outer `<header>` classes:
+     ```tsx
+     sticky top-0 z-30 bg-white/95 dark:bg-[#000000]/95 backdrop-blur-md border-b border-slate-200 dark:border-[#222228] px-3 sm:px-6 transition-colors duration-200
+     ```
+   - Inner wrapper classes (fixed bar height + `max-w-6xl` alignment):
+     ```tsx
+     max-w-6xl mx-auto h-14 sm:h-[60px] flex items-center justify-between gap-2 sm:gap-4
+     ```
+   - Left group (on sub-pages): `<Button variant="ghost" size="sm" onClick={() => navigate(ROUTES.DASHBOARD)} leftIcon={<ArrowLeft className="w-4 h-4" />} className="hidden sm:inline-flex px-2 sm:px-3 text-xs flex-shrink-0 min-h-[36px]">Dashboard</Button>` + divider + `w-7 h-7 sm:w-8 sm:h-8` dark icon tile + concise single-line title (`text-xs sm:text-sm font-bold`).
+   - Right group: always ends with `<NotificationBell />` + `<ThemeToggle />` (plus any section-specific button to their left).
+   - Never use `max-w-7xl`, `max-w-4xl`, `sm:px-8`, `py-3.5`, or multi-line subtitles inside student page `<header>` bars.
+
+2. **Main Section Container (`<main>`)**:
+   - Standard classes across all student sections:
+     ```tsx
+     max-w-6xl mx-auto w-full px-3 sm:px-6 py-4 sm:py-6 pb-24 sm:pb-8 space-y-4 sm:space-y-6 flex-1
+     ```
+   - Page root wrapper: `min-h-screen bg-transparent text-slate-900 dark:text-slate-100 flex flex-col justify-between transition-colors duration-200` (put bottom nav clearance `pb-24 sm:pb-8` on `<main>`, not on the root wrapper).
+   - Narrow form pages like `SettingsPage` still use `max-w-6xl` on `<header>` and `<main>`, centering a `max-w-2xl w-full mx-auto` inner container inside `<main>`.
+
+3. **Modals (Fixed Viewport-Aware Dimensions)**:
+   - All Admin management modals (`Access Any Student`, `Timetable Editor`, `Exam Dates Manager`, `Semester Files Manager`, `Notices & Docs Manager`, `Student Change Requests`, `Block User`, `Portal Sections Control`, `AdminNotificationsModal`, `StudentActivityModal`) **must** use one unified shell size (`w-full max-w-4xl h-[86vh] sm:h-[640px] max-h-[92vh] rounded-2xl sm:rounded-3xl p-4 sm:p-6 flex flex-col gap-3 sm:gap-4 overflow-hidden`) with `flex-shrink-0` on headers/controls/footers, `flex-1 min-h-0 overflow-y-auto overscroll-contain` on the scrollable list, `hidden sm:block` on header subtitles for mobile breathing room, and solid-alpha backdrops (`bg-slate-900/55 dark:bg-black/75 backdrop-blur-[3px]` without heavy `backdrop-blur-md` over animated canvas).
+   - Admin dashboard tool cards show only tool index, icon, name, compact status pill (where applicable), and action button (no tool descriptions).
+
+---
+
+## 🔔 Real-Time Notifications & Student Activity Architecture
+
+- **Notifications (`src/services/notificationService.ts`, `NotificationBell.tsx`, `NotificationModal.tsx`)**:
+  - Stored in the Admin Sheet **`Notifications`** tab (`GET_NOTIFICATIONS`, `ADD_NOTIFICATION`, `DELETE_NOTIFICATION` in `Code.gs`, including `Login Popup` column 10 for one-time post-login popup modals).
+  - Auto-triggered when Admin creates/updates Notices, Exam Dates, Exam Seating, Assignments, or Semester Data uploads, or sends custom broadcasts via `AdminNotificationsModal`.
+  - Polled fast via GViz CSV + Apps Script fallback with instant wake-up sync on `visibilitychange`, `focus`, and `online`; read state is persisted locally per USN with 24h auto-read age for stale cross-device badges.
+- **Student Activity Logs (`src/services/activityService.ts`, `ActivityTracker.tsx`, `StudentActivityModal.tsx`, `AdminAnalyticsModal.tsx`)**:
+  - Buffers `PAGE_OPEN`, `ITEM_OPEN`, `SEARCH`, and `DOWNLOAD` locally in `localStorage` and flushes batches to per-student `.jsonl` files in the Drive Activity folder every 30s (periodic/idle), at `FLUSH_THRESHOLD = 10`, on login (`startNewSession`), or on `pagehide`/`logout`, removing queued events only after confirmed sync on regular flushes. Admin sessions and inspection mode are never recorded.
+  - Aggregated in Admin **Portal Statistics** via `GET_ACTIVITY_ANALYTICS` in `Code.gs` (with Drive v3 fallback).

@@ -54,7 +54,7 @@ export const AdminInspectionBanner: React.FC = () => {
             <Shield className="w-3.5 h-3.5" />
           </div>
           <div className="min-w-0 text-xs">
-            <span className="font-semibold text-slate-300 hidden xs:inline">
+            <span className="font-semibold text-slate-300 hidden sm:inline">
               Admin Preview:&nbsp;
             </span>
             <span className="font-bold text-[#F8D299] truncate">

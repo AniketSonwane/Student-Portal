@@ -46,13 +46,13 @@ export const MarksSummary: React.FC<MarksSummaryProps> = ({
         </div>
 
         {/* Right: Key Academic Metrics in a responsive 4-column glance grid */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3 flex-shrink-0 w-full lg:w-auto">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3 flex-shrink-0 w-full lg:w-auto min-w-0">
           {/* SGPA Metric Card */}
-          <div className="p-2 sm:px-3 sm:py-2.5 rounded-xl bg-slate-50 dark:bg-[#121217] border border-slate-200 dark:border-[#222228] flex flex-col sm:flex-row items-center gap-1.5 sm:gap-2.5 text-center sm:text-left min-w-[85px] sm:min-w-[115px] transition-all duration-300 ease-out hover:-translate-y-1 hover:shadow-md hover:border-[#8048A8]/40 dark:hover:border-[#8048A8]/50 cursor-default select-none group">
+          <div className="p-2 sm:px-3 sm:py-2.5 rounded-xl bg-slate-50 dark:bg-[#121217] border border-slate-200 dark:border-[#222228] flex flex-col sm:flex-row items-center gap-1.5 sm:gap-2.5 text-center sm:text-left min-w-0 sm:min-w-[115px] transition-all duration-300 ease-out hover:-translate-y-1 hover:shadow-md hover:border-[#8048A8]/40 dark:hover:border-[#8048A8]/50 cursor-default select-none group">
             <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-slate-900 dark:bg-[#181820] text-[#F8D299] flex items-center justify-center border border-slate-700/50 dark:border-[#8048A8]/40 flex-shrink-0 transition-transform duration-300 group-hover:scale-110 group-hover:border-[#8048A8]">
               <Award className="w-3.5 h-3.5" />
             </div>
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 flex-1 w-full">
               <p className="text-[9px] sm:text-[10px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate">
                 SGPA
               </p>
@@ -64,8 +64,8 @@ export const MarksSummary: React.FC<MarksSummaryProps> = ({
                   <span className="text-[8px] sm:text-[9px] text-slate-400">/10</span>
                 </div>
               ) : (
-                <div className="flex items-center justify-center sm:justify-start">
-                  <span className="text-xs sm:text-sm font-bold text-amber-600 dark:text-amber-400 whitespace-nowrap">
+                <div className="flex items-center justify-center sm:justify-start min-w-0">
+                  <span className="text-xs sm:text-sm font-bold text-amber-600 dark:text-amber-400 truncate max-w-full block">
                     {summary.sgpa}
                   </span>
                 </div>
@@ -74,11 +74,11 @@ export const MarksSummary: React.FC<MarksSummaryProps> = ({
           </div>
 
           {/* Total Course Credits */}
-          <div className="p-2 sm:px-3 sm:py-2.5 rounded-xl bg-slate-50 dark:bg-[#121217] border border-slate-200 dark:border-[#222228] flex flex-col sm:flex-row items-center gap-1.5 sm:gap-2.5 text-center sm:text-left min-w-[85px] sm:min-w-[115px] transition-all duration-300 ease-out hover:-translate-y-1 hover:shadow-md hover:border-[#8048A8]/40 dark:hover:border-[#8048A8]/50 cursor-default select-none group">
+          <div className="p-2 sm:px-3 sm:py-2.5 rounded-xl bg-slate-50 dark:bg-[#121217] border border-slate-200 dark:border-[#222228] flex flex-col sm:flex-row items-center gap-1.5 sm:gap-2.5 text-center sm:text-left min-w-0 sm:min-w-[115px] transition-all duration-300 ease-out hover:-translate-y-1 hover:shadow-md hover:border-[#8048A8]/40 dark:hover:border-[#8048A8]/50 cursor-default select-none group">
             <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-slate-200/70 dark:bg-[#181820] text-slate-700 dark:text-slate-200 flex items-center justify-center border border-slate-300 dark:border-[#2A2A32] flex-shrink-0 transition-transform duration-300 group-hover:scale-110 group-hover:border-[#8048A8]">
               <span className="text-[9px] sm:text-[11px] font-bold font-mono">CR</span>
             </div>
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 flex-1 w-full">
               <p className="text-[9px] sm:text-[10px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate" title="Total Course Credits">
                 Credits
               </p>
@@ -89,11 +89,11 @@ export const MarksSummary: React.FC<MarksSummaryProps> = ({
           </div>
 
           {/* Total Credit Grade Points */}
-          <div className="p-2 sm:px-3 sm:py-2.5 rounded-xl bg-slate-50 dark:bg-[#121217] border border-slate-200 dark:border-[#222228] flex flex-col sm:flex-row items-center gap-1.5 sm:gap-2.5 text-center sm:text-left min-w-[85px] sm:min-w-[115px] transition-all duration-300 ease-out hover:-translate-y-1 hover:shadow-md hover:border-[#8048A8]/40 dark:hover:border-[#8048A8]/50 cursor-default select-none group">
+          <div className="p-2 sm:px-3 sm:py-2.5 rounded-xl bg-slate-50 dark:bg-[#121217] border border-slate-200 dark:border-[#222228] flex flex-col sm:flex-row items-center gap-1.5 sm:gap-2.5 text-center sm:text-left min-w-0 sm:min-w-[115px] transition-all duration-300 ease-out hover:-translate-y-1 hover:shadow-md hover:border-[#8048A8]/40 dark:hover:border-[#8048A8]/50 cursor-default select-none group">
             <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-[#8048A8]/10 text-[#8048A8] dark:text-[#D1A7FF] flex items-center justify-center border border-[#8048A8]/25 flex-shrink-0 transition-transform duration-300 group-hover:scale-110 group-hover:border-[#8048A8]">
               <Sparkles className="w-3.5 h-3.5" />
             </div>
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 flex-1 w-full">
               <p className="text-[9px] sm:text-[10px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate" title="Total Credit Grade Points (∑ Credits × Grade Points)">
                 Grade Pts
               </p>
@@ -104,7 +104,7 @@ export const MarksSummary: React.FC<MarksSummaryProps> = ({
           </div>
 
           {/* Academic Standing */}
-          <div className="p-2 sm:px-3 sm:py-2.5 rounded-xl bg-slate-50 dark:bg-[#121217] border border-slate-200 dark:border-[#222228] flex flex-col sm:flex-row items-center gap-1.5 sm:gap-2.5 text-center sm:text-left min-w-[85px] sm:min-w-[115px] transition-all duration-300 ease-out hover:-translate-y-1 hover:shadow-md hover:border-[#8048A8]/40 dark:hover:border-[#8048A8]/50 cursor-default select-none group">
+          <div className="p-2 sm:px-3 sm:py-2.5 rounded-xl bg-slate-50 dark:bg-[#121217] border border-slate-200 dark:border-[#222228] flex flex-col sm:flex-row items-center gap-1.5 sm:gap-2.5 text-center sm:text-left min-w-0 sm:min-w-[115px] transition-all duration-300 ease-out hover:-translate-y-1 hover:shadow-md hover:border-[#8048A8]/40 dark:hover:border-[#8048A8]/50 cursor-default select-none group">
             <div
               className={`w-7 h-7 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center border flex-shrink-0 transition-transform duration-300 group-hover:scale-110 ${
                 isPass
@@ -122,7 +122,7 @@ export const MarksSummary: React.FC<MarksSummaryProps> = ({
                 <XCircle className="w-3.5 h-3.5 text-rose-500" />
               )}
             </div>
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 flex-1 w-full">
               <p className="text-[9px] sm:text-[10px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate">
                 Status
               </p>

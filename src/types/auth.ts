@@ -18,6 +18,8 @@ export interface Student {
   age?: number | string;
   cgpa?: string;
   sr_no?: string | number;
+  mdm?: string;
+  oe?: string;
   socials?: {
     github?: string;
     instagram?: string;

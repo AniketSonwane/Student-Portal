@@ -1,13 +1,43 @@
-import { LoginLog, ChangeRequest, PortalSettings, AdminStats, BlockedUser } from '../types/admin';
+import {
+  LoginLog,
+  ChangeRequest,
+  PortalSettings,
+  AdminStats,
+  BlockedUser,
+  PortalSectionKey,
+  PortalSectionStatus,
+  PortalSectionsConfig,
+  PORTAL_SECTION_DEFINITIONS,
+  ScheduleOverrideMode,
+  StudentActivityEvent,
+} from '../types/admin';
+import { AttendanceDatabaseConfig, AttendanceSheetMode } from '../types/attendance';
 import { profileService } from './profile';
+import { marksService } from './marks';
 import { cleanupUnnecessaryStorage } from '../utils/cleanStorage';
-import { TIMETABLE_SPREADSHEET_ID, EXAM_DATES_SPREADSHEET_ID, ADMIN_SPREADSHEET_ID } from '../config/sheetsConfig';
+import {
+  TIMETABLE_SPREADSHEET_ID,
+  EXAM_DATES_SPREADSHEET_ID,
+  ACADEMIC_CALENDAR_SPREADSHEET_ID,
+  EVENTS_SPREADSHEET_ID,
+  FACULTY_DIRECTORY_SPREADSHEET_ID,
+  SEATING_SPREADSHEET_ID,
+  ASSIGNMENTS_SPREADSHEET_ID,
+  ADMIN_SPREADSHEET_ID,
+  ACTIVITY_LOGS_DRIVE_FOLDER_ID,
+  PROFILE_SPREADSHEET_ID,
+  ATTENDANCE_SPREADSHEET_ID,
+  ATTENDANCE_SCHEME2_SPREADSHEET_ID,
+  ATTENDANCE_SCHEME3_SPREADSHEET_ID,
+  SEMESTER_SHEETS_CONFIG,
+} from '../config/sheetsConfig';
 import { parseCSV } from './sheetParser';
 
 const STORAGE_KEYS = {
   LOGS: 'student_portal_admin_logs',
   REQUESTS: 'student_portal_admin_change_requests',
   SETTINGS: 'student_portal_admin_settings',
+  PORTAL_SECTIONS: 'student_portal_admin_sections',
   ADMIN_AUTH: 'student_portal_admin_authenticated',
   SHEET_URL: 'student_portal_admin_sheet_url',
   BLOCKED_USERS: 'student_portal_admin_blocked_users',
@@ -17,7 +47,221 @@ const STORAGE_KEYS = {
 
 const RECONCILIATION_TTL_MS = 5 * 60 * 1000;
 const BLOCKED_USERS_SHEET_NAMES = ['blocked users', 'Blocked Users', 'BlockedUsers'];
+const PORTAL_SECTIONS_SHEET_NAMES = ['PortalSections', 'portal sections', 'Portal Sections'];
 const INVALID_IDENTIFIERS = new Set(['', 'na', 'n/a', 'none', '-', 'null', 'undefined']);
+
+export const DEFAULT_PORTAL_SECTIONS: PortalSectionsConfig = {
+  profile: 'enabled',
+  marks: 'enabled',
+  semester_data: 'enabled',
+  study_material: 'enabled',
+  attendance: 'enabled',
+  timetable: 'enabled',
+  exam_dates: 'enabled',
+  academic_calendar: 'enabled',
+  events: 'enabled',
+  faculty_directory: 'enabled',
+  seating: 'enabled',
+  assignments: 'enabled',
+  notices: 'enabled',
+  settings: 'enabled',
+};
+
+const VALID_SECTION_KEYS = new Set<string>(PORTAL_SECTION_DEFINITIONS.map((d) => d.key));
+
+const VALID_ATTENDANCE_MODES = new Set<AttendanceSheetMode>([
+  'subject_lecture_total',
+  'subject_total',
+  'total_only',
+]);
+
+function safeIsoTimestamp(value: unknown): string {
+  if (!value) return new Date().toISOString();
+  const parsed = new Date(value as string | number | Date);
+  return Number.isNaN(parsed.getTime()) ? new Date().toISOString() : parsed.toISOString();
+}
+
+function parseLoginLogRows(
+  rows: unknown[][],
+  isAdminEmail: (email: string) => boolean
+): LoginLog[] {
+  if (!Array.isArray(rows) || rows.length <= 1) return [];
+
+  const parsed: LoginLog[] = [];
+  const seenIds = new Set<string>();
+
+  // Walk newest-to-oldest directly so we avoid an extra array.reverse() pass
+  for (let i = rows.length - 1; i >= 1; i--) {
+    const row = rows[i];
+    if (!row || !row[0]) continue;
+
+    const id = String(row[0]);
+    if (id.startsWith('log-10') || id.startsWith('test-') || seenIds.has(id)) {
+      continue;
+    }
+
+    const email = String(row[4] || '');
+    const reason = String(row[7] || '');
+    if (isAdminEmail(email) || reason.includes('Admin')) {
+      continue;
+    }
+
+    seenIds.add(id);
+    const rawStatus = String(row[5] || '').toUpperCase();
+    parsed.push({
+      id,
+      timestamp: safeIsoTimestamp(row[1]),
+      student_name: String(row[2] || 'Unknown User'),
+      usn: String(row[3] || 'N/A'),
+      email,
+      status:
+        rawStatus === 'DENIED' || rawStatus === 'BLOCKED'
+          ? (rawStatus as any)
+          : 'SUCCESS',
+      device: String(row[6] || 'Web Browser'),
+      reason,
+    });
+  }
+
+  return parsed;
+}
+
+function normalizeAttendanceMode(val: unknown): AttendanceSheetMode {
+  const s = String(val || '').trim().toLowerCase();
+  if (s === 'tl' || s === '2' || s === 'subject_total') return 'subject_total';
+  if (s === 't' || s === '3' || s === 'total_only') return 'total_only';
+  if (s === 'tln' || s === '1' || s === 'subject_lecture_total') return 'subject_lecture_total';
+  return VALID_ATTENDANCE_MODES.has(s as AttendanceSheetMode)
+    ? (s as AttendanceSheetMode)
+    : 'subject_lecture_total';
+}
+
+function attendanceModeToShortFormat(mode: AttendanceSheetMode): 'TLN' | 'TL' | 'T' {
+  if (mode === 'subject_total') return 'TL';
+  if (mode === 'total_only') return 'T';
+  return 'TLN';
+}
+
+function applySettingKeyValue(settings: PortalSettings, rawKey: unknown, rawVal: unknown) {
+  const key = String(rawKey || '').trim().toLowerCase();
+  if (!key || rawVal === undefined || rawVal === null) return;
+  const valStr = String(rawVal).trim();
+
+  if (key === 'is_locked') {
+    settings.is_locked = rawVal === true || valStr.toUpperCase() === 'TRUE';
+  } else if (key === 'lock_reason' && valStr) {
+    settings.lock_reason = valStr;
+  } else if (key === 'current_semester' && valStr) {
+    const parsedSem = parseInt(valStr, 10);
+    if (!isNaN(parsedSem) && parsedSem >= 1 && parsedSem <= 8) {
+      settings.current_semester = parsedSem;
+    }
+  } else if ((key === 'attendance_format' || key === 'attendance_sheet_mode') && valStr) {
+    settings.attendance_sheet_mode = normalizeAttendanceMode(valStr);
+  } else if (key === 'attendance_sheet_1_id') {
+    settings.attendance_sheet_1_id = valStr;
+  } else if (key === 'attendance_sheet_1_tab') {
+    settings.attendance_sheet_1_tab = valStr;
+  } else if (key === 'attendance_sheet_2_id') {
+    settings.attendance_sheet_2_id = valStr;
+  } else if (key === 'attendance_sheet_2_tab') {
+    settings.attendance_sheet_2_tab = valStr;
+  } else if (key === 'attendance_sheet_3_id') {
+    settings.attendance_sheet_3_id = valStr;
+  } else if (key === 'attendance_sheet_3_tab') {
+    settings.attendance_sheet_3_tab = valStr;
+  } else if (key === 'schedule_mode' && valStr) {
+    const m = valStr.toLowerCase();
+    settings.schedule_mode = m === 'holiday' || m === 'break' ? m : 'auto';
+  } else if (key === 'schedule_holiday_date') {
+    settings.schedule_holiday_date = valStr;
+  } else if (key === 'schedule_resume_date') {
+    settings.schedule_resume_date = valStr;
+  } else if (key === 'schedule_reason') {
+    settings.schedule_reason = valStr;
+  }
+}
+
+function normalizePortalSectionStatus(val: unknown): PortalSectionStatus {
+  if (val === true) return 'enabled';
+  if (val === false) return 'disabled';
+  if (val === undefined || val === null) return 'enabled';
+  const s = String(val).trim().toLowerCase();
+  if (s === 'maintenance' || s === 'maint' || s === 'locked') {
+    return 'maintenance';
+  }
+  if (
+    s === 'disabled' ||
+    s === 'disable' ||
+    s === 'false' ||
+    s === '0' ||
+    s === 'no' ||
+    s === 'off' ||
+    s === 'hidden'
+  ) {
+    return 'disabled';
+  }
+  return 'enabled';
+}
+
+function normalizePortalSections(input?: Partial<Record<string, unknown>> | null): PortalSectionsConfig {
+  const result: PortalSectionsConfig = { ...DEFAULT_PORTAL_SECTIONS };
+  if (!input || typeof input !== 'object') return result;
+
+  for (const key of Object.keys(DEFAULT_PORTAL_SECTIONS) as PortalSectionKey[]) {
+    if (Object.prototype.hasOwnProperty.call(input, key)) {
+      result[key] = normalizePortalSectionStatus(input[key]);
+    }
+  }
+  return result;
+}
+
+function arePortalSectionsEqual(a: PortalSectionsConfig, b: PortalSectionsConfig): boolean {
+  return (Object.keys(DEFAULT_PORTAL_SECTIONS) as PortalSectionKey[]).every(
+    (k) => a[k] === b[k]
+  );
+}
+
+function parsePortalSectionsRows(rows: any[][], requireHeader: boolean): PortalSectionsConfig | null {
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return null;
+  }
+
+  const first0 = String(rows[0]?.[0] || '').trim().toLowerCase();
+  const hasHeader =
+    first0.includes('section') || first0 === 'key' || first0 === 'id';
+
+  if (requireHeader && !hasHeader) {
+    // Also accept headerless if col 0 is already a valid section key
+    if (!VALID_SECTION_KEYS.has(first0)) {
+      return null;
+    }
+  }
+
+  const startIndex = hasHeader ? 1 : 0;
+  const parsed: Partial<Record<string, unknown>> = {};
+  let foundAny = false;
+
+  for (let i = startIndex; i < rows.length; i++) {
+    const r = rows[i];
+    if (!r || r.length < 2) continue;
+    const rawKey = String(r[0] || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[\s-]+/g, '_');
+    if (!VALID_SECTION_KEYS.has(rawKey)) continue;
+
+    // Sheet columns: [Section Key, Label, Enabled, Updated At, Updated By]
+    // Fallback if only 2 columns: [Section Key, Enabled]
+    const rawEnabled = r.length >= 3 && r[2] !== undefined && String(r[2]).trim() !== ''
+      ? r[2]
+      : r[1];
+    parsed[rawKey] = rawEnabled;
+    foundAny = true;
+  }
+
+  return foundAny ? normalizePortalSections(parsed) : null;
+}
 
 function normalizeIdentifier(val: string): string {
   return val.trim().toLowerCase().replace('@sbit.', '@sbjit.');
@@ -67,6 +311,9 @@ function parseBlockedUserRows(rows: any[][], requireHeader: boolean): BlockedUse
 }
 
 
+const MAIN_GOOGLE_SCRIPT_URL =
+  'https://script.google.com/macros/s/AKfycbxvk9iAk3N0aTq337_sJIdBJgAWqWXJy8YWzSGGBRCD4hkKidtSRp2pKA6d2Z4Nuwh9KQ/exec';
+
 export const adminSheetService = {
   /**
    * Get configured Google Apps Script Web App URL for Dashboard Login & Audit Logging
@@ -82,9 +329,9 @@ export const adminSheetService = {
     const stored = localStorage.getItem(STORAGE_KEYS.SHEET_URL);
     if (stored && !stored.startsWith('https://script.google.com')) {
       localStorage.removeItem(STORAGE_KEYS.SHEET_URL);
-      return envUrl;
+      return envUrl || MAIN_GOOGLE_SCRIPT_URL;
     }
-    return stored || envUrl;
+    return stored || envUrl || MAIN_GOOGLE_SCRIPT_URL;
   },
 
   /**
@@ -93,12 +340,15 @@ export const adminSheetService = {
   getTimetableScriptUrl(): string {
     const envUrl =
       (import.meta.env.VITE_GOOGLE_SHEETS_TIMETABLE_API_URL as string) || '';
+    if (envUrl && envUrl.startsWith('https://script.google.com')) {
+      return envUrl;
+    }
     const stored = localStorage.getItem('student_portal_timetable_sheet_url');
     if (stored && !stored.startsWith('https://script.google.com')) {
       localStorage.removeItem('student_portal_timetable_sheet_url');
-      return envUrl;
+      return envUrl || this.getScriptUrl();
     }
-    return stored || envUrl;
+    return stored || envUrl || this.getScriptUrl();
   },
 
   /**
@@ -107,12 +357,15 @@ export const adminSheetService = {
   getExamDatesScriptUrl(): string {
     const envUrl =
       (import.meta.env.VITE_GOOGLE_SHEETS_EXAM_DATES_API_URL as string) || '';
+    if (envUrl && envUrl.startsWith('https://script.google.com')) {
+      return envUrl;
+    }
     const stored = localStorage.getItem('student_portal_exam_dates_sheet_url');
     if (stored && !stored.startsWith('https://script.google.com')) {
       localStorage.removeItem('student_portal_exam_dates_sheet_url');
-      return envUrl;
+      return envUrl || this.getScriptUrl();
     }
-    return stored || envUrl;
+    return stored || envUrl || this.getScriptUrl();
   },
 
   /**
@@ -242,36 +495,7 @@ export const adminSheetService = {
 
       const logText = await logRes.text();
       const logRows = parseCSV(logText);
-      let parsedLogs: LoginLog[] = [];
-      if (logRows.length > 1) {
-        for (let i = 1; i < logRows.length; i++) {
-          const row = logRows[i];
-          if (!row || !row[0]) continue;
-          const rawStatus = String(row[5] || '').toUpperCase();
-          parsedLogs.push({
-            id: String(row[0]),
-            timestamp: row[1] ? new Date(row[1]).toISOString() : new Date().toISOString(),
-            student_name: String(row[2] || 'Unknown User'),
-            usn: String(row[3] || 'N/A'),
-            email: String(row[4] || ''),
-            status:
-              rawStatus === 'DENIED' || rawStatus === 'BLOCKED'
-                ? (rawStatus as any)
-                : 'SUCCESS',
-            device: String(row[6] || 'Web Browser'),
-            reason: String(row[7] || ''),
-          });
-        }
-        parsedLogs.reverse();
-      }
-
-      parsedLogs = parsedLogs.filter(
-        (l) =>
-          !l.id.startsWith('log-10') &&
-          !l.id.startsWith('test-') &&
-          !this.isAuthorizedAdminEmail(l.email) &&
-          !l.reason?.includes('Admin')
-      );
+      const parsedLogs = parseLoginLogRows(logRows, (email) => this.isAuthorizedAdminEmail(email));
 
       this._cachedLogs = parsedLogs;
       localStorage.removeItem(STORAGE_KEYS.LOGS);
@@ -295,6 +519,7 @@ export const adminSheetService = {
               new_value: String(row[6] || ''),
               reason: String(row[7] || ''),
               status: (String(row[8] || 'PENDING').toUpperCase() as any),
+              admin_note: row[9] ? String(row[9]) : '',
             });
           }
           parsedRequests.reverse();
@@ -323,12 +548,7 @@ export const adminSheetService = {
           if (m) {
             const key = m[1].trim().toLowerCase();
             const val = m[2].replace(/""/g, '"').trim();
-            if (key === 'is_locked') {
-              currentSettings.is_locked = val.toUpperCase() === 'TRUE';
-            }
-            if (key === 'lock_reason' && val) {
-              currentSettings.lock_reason = val;
-            }
+            applySettingKeyValue(currentSettings, key, val);
           }
         }
         localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(currentSettings));
@@ -398,36 +618,9 @@ export const adminSheetService = {
       const rawData = json.data;
 
       // 1. Parse Logs from sheet
-      let parsedLogs: LoginLog[] = [];
-      if (Array.isArray(rawData.logs) && rawData.logs.length > 1) {
-        for (let i = 1; i < rawData.logs.length; i++) {
-          const row = rawData.logs[i];
-          if (!row || !row[0]) continue;
-          const rawStatus = String(row[5] || '').toUpperCase();
-          parsedLogs.push({
-            id: String(row[0]),
-            timestamp: row[1] ? new Date(row[1]).toISOString() : new Date().toISOString(),
-            student_name: String(row[2] || 'Unknown User'),
-            usn: String(row[3] || 'N/A'),
-            email: String(row[4] || ''),
-            status:
-              rawStatus === 'DENIED' || rawStatus === 'BLOCKED'
-                ? (rawStatus as any)
-                : 'SUCCESS',
-            device: String(row[6] || 'Web Browser'),
-            reason: String(row[7] || ''),
-          });
-        }
-        parsedLogs.reverse();
-      }
-
-      // Filter out demo seed logs and admin actions, but KEEP all real successful, denied, and unknown student logins!
-      parsedLogs = parsedLogs.filter(
-        (l) =>
-          !l.id.startsWith('log-10') &&
-          !l.id.startsWith('test-') &&
-          !this.isAuthorizedAdminEmail(l.email) &&
-          !l.reason?.includes('Admin')
+      const parsedLogs = parseLoginLogRows(
+        Array.isArray(rawData.logs) ? rawData.logs : [],
+        (email) => this.isAuthorizedAdminEmail(email)
       );
 
       // Keep directly in-memory cache, do NOT store logs in localStorage
@@ -450,6 +643,7 @@ export const adminSheetService = {
             new_value: String(row[6] || ''),
             reason: String(row[7] || ''),
             status: (String(row[8] || 'PENDING').toUpperCase() as any),
+            admin_note: row[9] ? String(row[9]) : '',
           });
         }
         parsedRequests.reverse();
@@ -466,19 +660,24 @@ export const adminSheetService = {
       if (Array.isArray(rawData.settings) && rawData.settings.length > 0) {
         for (const row of rawData.settings) {
           if (!row || !row[0]) continue;
-          const key = String(row[0]).trim().toLowerCase();
-          const val = row[1];
-          if (key === 'is_locked') {
-            currentSettings.is_locked = val === true || String(val).toUpperCase() === 'TRUE';
-          }
-          if (key === 'lock_reason' && val !== undefined) {
-            currentSettings.lock_reason = String(val);
-          }
+          applySettingKeyValue(currentSettings, row[0], row[1]);
         }
         localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(currentSettings));
         this._lastSettingsFetch = Date.now();
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('portal_settings_changed', { detail: currentSettings }));
+        }
+      }
+
+      // 3b. Parse Portal Sections visibility from sheet if returned
+      if (Array.isArray(rawData.sections) && rawData.sections.length > 0) {
+        const parsedSections = parsePortalSectionsRows(rawData.sections, false);
+        if (parsedSections) {
+          const prevSections = this.getPortalSections();
+          this.setPortalSections(
+            parsedSections,
+            !arePortalSectionsEqual(prevSections, parsedSections)
+          );
         }
       }
 
@@ -1020,7 +1219,7 @@ export const adminSheetService = {
       this.saveRecentlyBlocked(prevRecentlyBlocked);
       this.saveRecentlyUnblocked(prevRecentlyUnblocked);
       this.setBlockedUsers(current, true);
-      return { success: false, error: res.error || 'Failed to sync block to Google Sheet' };
+      return { success: false, error: res.error || 'Failed to update user block status.' };
     }
     return { success: true, data: newBlocked };
   },
@@ -1135,6 +1334,7 @@ export const adminSheetService = {
           headers: { 'Content-Type': 'text/plain;charset=utf-8' },
           body: JSON.stringify({
             action: 'ADD_REQUEST',
+            spreadsheetId: ADMIN_SPREADSHEET_ID,
             request: newReq,
           }),
         });
@@ -1144,6 +1344,305 @@ export const adminSheetService = {
     }
 
     return newReq;
+  },
+
+  /**
+   * Submit multiple field change requests in one batch (used by Edit Profile modal)
+   */
+  async submitChangeRequestsBatch(
+    items: Array<{
+      student_usn: string;
+      student_name: string;
+      field_name: string;
+      old_value: string;
+      new_value: string;
+      reason?: string;
+    }>
+  ): Promise<{ success: boolean; requests: ChangeRequest[]; error?: string }> {
+    if (!items || items.length === 0) {
+      return { success: true, requests: [] };
+    }
+
+    const baseTs = Date.now();
+    const created: ChangeRequest[] = items.map((data, idx) => {
+      const safeNewValue =
+        data.new_value.startsWith('+') || data.new_value.startsWith('=')
+          ? `'${data.new_value}`
+          : data.new_value;
+      const safeOldValue =
+        data.old_value && (data.old_value.startsWith('+') || data.old_value.startsWith('='))
+          ? `'${data.old_value}`
+          : data.old_value || 'NA';
+
+      return {
+        id: `req-${baseTs}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+        submitted_at: new Date(baseTs + idx).toISOString(),
+        student_usn: data.student_usn.trim().toUpperCase(),
+        student_name: data.student_name.trim(),
+        field_name: data.field_name.trim(),
+        old_value: safeOldValue,
+        new_value: safeNewValue,
+        reason: data.reason?.trim() || '',
+        status: 'PENDING',
+        admin_note: '',
+      };
+    });
+
+    const list = this.getChangeRequests();
+    localStorage.setItem(STORAGE_KEYS.REQUESTS, JSON.stringify([...created, ...list]));
+
+    const res = await this.postToScript({
+      action: 'ADD_REQUESTS_BATCH',
+      spreadsheetId: ADMIN_SPREADSHEET_ID,
+      requests: created,
+    });
+
+    if (res.success) {
+      return { success: true, requests: created };
+    }
+
+    // Fallback: submit each individually via no-cors if JSON response wasn't readable
+    const scriptUrl = this.getScriptUrl();
+    if (scriptUrl) {
+      try {
+        await fetch(scriptUrl, {
+          method: 'POST',
+          mode: 'no-cors',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            action: 'ADD_REQUESTS_BATCH',
+            spreadsheetId: ADMIN_SPREADSHEET_ID,
+            requests: created,
+          }),
+        });
+        return { success: true, requests: created };
+      } catch (err: any) {
+        return { success: false, requests: created, error: err?.message || 'Could not submit change requests.' };
+      }
+    }
+
+    return { success: false, requests: created, error: res.error || 'Could not submit change requests.' };
+  },
+
+  /**
+   * Fetch live change requests belonging to a specific student USN
+   */
+  async fetchStudentChangeRequests(usn: string): Promise<ChangeRequest[]> {
+    const cleanUsn = usn.trim().toUpperCase();
+    if (!cleanUsn) return [];
+
+    // Fast-path 1: GViz CSV on ChangeRequests tab
+    if (ADMIN_SPREADSHEET_ID) {
+      try {
+        const isDev = import.meta.env.DEV;
+        const cacheBuster = `&_cb=${Date.now()}`;
+        const url = isDev
+          ? `/api/sheets-proxy/spreadsheets/d/${ADMIN_SPREADSHEET_ID}/gviz/tq?tqx=out:csv&sheet=ChangeRequests${cacheBuster}`
+          : `https://docs.google.com/spreadsheets/d/${ADMIN_SPREADSHEET_ID}/gviz/tq?tqx=out:csv&sheet=ChangeRequests${cacheBuster}`;
+        const ctrl = new AbortController();
+        const tid = setTimeout(() => ctrl.abort(), 3500);
+        const res = await fetch(url, { cache: 'no-store', signal: ctrl.signal });
+        clearTimeout(tid);
+        if (res.ok) {
+          const text = await res.text();
+          const rows = parseCSV(text);
+          if (rows.length > 0 && String(rows[0][0] || '').trim().toLowerCase() === 'id') {
+            const matched: ChangeRequest[] = [];
+            for (let i = 1; i < rows.length; i++) {
+              const r = rows[i];
+              if (!r || !r[0]) continue;
+              const rowUsn = String(r[2] || '').trim().toUpperCase();
+              if (rowUsn !== cleanUsn) continue;
+              matched.push({
+                id: String(r[0]),
+                submitted_at: r[1] ? new Date(r[1]).toISOString() : new Date().toISOString(),
+                student_usn: rowUsn,
+                student_name: String(r[3] || ''),
+                field_name: String(r[4] || ''),
+                old_value: String(r[5] || ''),
+                new_value: String(r[6] || ''),
+                reason: String(r[7] || ''),
+                status: (String(r[8] || 'PENDING').toUpperCase() as any),
+                admin_note: r[9] ? String(r[9]) : '',
+              });
+            }
+            return matched.reverse();
+          }
+        }
+      } catch {
+        // Fallback to Apps Script below
+      }
+    }
+
+    // Path 2: Apps Script GET_STUDENT_REQUESTS
+    const scriptUrl = this.getScriptUrl();
+    if (scriptUrl) {
+      try {
+        const qs = `action=GET_STUDENT_REQUESTS&usn=${encodeURIComponent(cleanUsn)}&spreadsheetId=${encodeURIComponent(ADMIN_SPREADSHEET_ID)}`;
+        const r = await fetch(`${scriptUrl}${scriptUrl.includes('?') ? '&' : '?'}${qs}`, { cache: 'no-store' });
+        if (r.ok) {
+          const json = await r.json();
+          if (json?.success && Array.isArray(json.requests)) {
+            return json.requests;
+          }
+        }
+      } catch {}
+    }
+
+    return this.getChangeRequests().filter(
+      (r) => (r.student_usn || '').trim().toUpperCase() === cleanUsn
+    );
+  },
+
+  /**
+   * Approve a student change request: updates the Profile or Semester Marks Google Sheet and marks status APPROVED.
+   */
+  async approveChangeRequest(
+    req: ChangeRequest,
+    admin_note?: string
+  ): Promise<{
+    success: boolean;
+    profileUpdated?: boolean;
+    marksUpdated?: boolean;
+    sheetUpdated?: boolean;
+    semester?: number;
+    sheetName?: string;
+    error?: string;
+  }> {
+    const cleanNote = admin_note?.trim() || 'Approved by Administrator';
+    const marksSemMatch = String(req.field_name || '')
+      .trim()
+      .match(/^marks\s*\|\s*sem\s*(\d+)\s*\|/i);
+    const marksSemester = marksSemMatch ? parseInt(marksSemMatch[1], 10) : 0;
+    const semesterSpreadsheetId =
+      marksSemester > 0 ? SEMESTER_SHEETS_CONFIG[marksSemester]?.spreadsheetId || '' : '';
+
+    const payload = {
+      action: 'APPROVE_CHANGE_REQUEST',
+      spreadsheetId: ADMIN_SPREADSHEET_ID,
+      profileSpreadsheetId: PROFILE_SPREADSHEET_ID,
+      semesterSpreadsheetId,
+      id: req.id,
+      student_usn: req.student_usn,
+      field_name: req.field_name,
+      new_value: req.new_value,
+      status: 'APPROVED',
+      admin_note: cleanNote,
+    };
+
+    let res = await this.postToScript(payload);
+    let profileUpdated = Boolean(res.data?.profileUpdated);
+    let marksUpdated = Boolean(res.data?.marksUpdated);
+    let sheetUpdated = Boolean(res.data?.sheetUpdated || profileUpdated || marksUpdated);
+    let updatedSheetName: string | undefined = res.data?.sheetName || undefined;
+
+    if (!res.success) {
+      const scriptUrl = this.getScriptUrl();
+      if (scriptUrl) {
+        try {
+          const qs = new URLSearchParams({
+            action: 'APPROVE_CHANGE_REQUEST',
+            spreadsheetId: ADMIN_SPREADSHEET_ID,
+            profileSpreadsheetId: PROFILE_SPREADSHEET_ID,
+            semesterSpreadsheetId,
+            id: req.id,
+            student_usn: req.student_usn,
+            field_name: req.field_name,
+            new_value: req.new_value,
+            status: 'APPROVED',
+            admin_note: cleanNote,
+          });
+          const gRes = await fetch(`${scriptUrl}${scriptUrl.includes('?') ? '&' : '?'}${qs.toString()}`);
+          if (gRes.ok) {
+            const gJson = await gRes.json();
+            if (gJson?.success) {
+              res = { success: true, data: gJson };
+              profileUpdated = Boolean(gJson.profileUpdated);
+              marksUpdated = Boolean(gJson.marksUpdated);
+              sheetUpdated = Boolean(gJson.sheetUpdated || profileUpdated || marksUpdated);
+              updatedSheetName = gJson.sheetName || updatedSheetName;
+            } else {
+              res = { success: false, error: gJson?.error || res.error };
+            }
+          }
+        } catch {}
+      }
+    }
+
+    if (res.success) {
+      const list = this.getChangeRequests();
+      const updated = list.map((item) =>
+        item.id === req.id ? { ...item, status: 'APPROVED' as const, admin_note: cleanNote } : item
+      );
+      localStorage.setItem(STORAGE_KEYS.REQUESTS, JSON.stringify(updated));
+      if (marksSemester > 0) {
+        marksService.clearCache(marksSemester);
+      } else {
+        try {
+          sessionStorage.removeItem('student_portal_profile_cache');
+        } catch {}
+      }
+      return {
+        success: true,
+        profileUpdated,
+        marksUpdated,
+        sheetUpdated,
+        semester: marksSemester > 0 ? marksSemester : undefined,
+        sheetName: updatedSheetName,
+      };
+    }
+
+    return { success: false, error: res.error || 'Could not approve change request.' };
+  },
+
+  /**
+   * Reject a student change request without modifying the Profile Google Sheet.
+   */
+  async rejectChangeRequest(
+    req: ChangeRequest,
+    admin_note?: string
+  ): Promise<{ success: boolean; error?: string }> {
+    const cleanNote = admin_note?.trim() || 'Rejected by Administrator';
+    let res = await this.postToScript({
+      action: 'REJECT_CHANGE_REQUEST',
+      spreadsheetId: ADMIN_SPREADSHEET_ID,
+      id: req.id,
+      status: 'REJECTED',
+      admin_note: cleanNote,
+    });
+
+    if (!res.success) {
+      const scriptUrl = this.getScriptUrl();
+      if (scriptUrl) {
+        try {
+          const qs = new URLSearchParams({
+            action: 'REJECT_CHANGE_REQUEST',
+            spreadsheetId: ADMIN_SPREADSHEET_ID,
+            id: req.id,
+            status: 'REJECTED',
+            admin_note: cleanNote,
+          });
+          const gRes = await fetch(`${scriptUrl}${scriptUrl.includes('?') ? '&' : '?'}${qs.toString()}`);
+          if (gRes.ok) {
+            const gJson = await gRes.json();
+            if (gJson?.success) {
+              res = { success: true };
+            }
+          }
+        } catch {}
+      }
+    }
+
+    if (res.success) {
+      const list = this.getChangeRequests();
+      const updated = list.map((item) =>
+        item.id === req.id ? { ...item, status: 'REJECTED' as const, admin_note: cleanNote } : item
+      );
+      localStorage.setItem(STORAGE_KEYS.REQUESTS, JSON.stringify(updated));
+      return { success: true };
+    }
+
+    return { success: false, error: res.error || 'Could not reject change request.' };
   },
 
   /**
@@ -1335,6 +1834,252 @@ export const adminSheetService = {
   },
 
   /**
+   * Save Academic Calendar events for a specific semester tab (Sem-1 .. Sem-8)
+   */
+  async saveAcademicCalendarToSheet(
+    semester: number,
+    events: Array<{
+      id: string;
+      date: string;
+      endDate?: string;
+      title: string;
+      category: string;
+      description?: string;
+    }>
+  ): Promise<{ success: boolean; error?: string }> {
+    const cleanEvents = events.map((e) => ({
+      id: e.id,
+      date: e.date,
+      endDate: e.endDate || '',
+      title: e.title,
+      category: e.category || 'Academic',
+      description: e.description || '',
+    }));
+
+    const payload = {
+      action: 'SAVE_ACADEMIC_CALENDAR',
+      spreadsheetId: ACADEMIC_CALENDAR_SPREADSHEET_ID,
+      semester,
+      events: cleanEvents,
+    };
+
+    const res = await this.postToScript(payload);
+    if (res.success) {
+      return { success: true };
+    }
+
+    const scriptUrl = this.getScriptUrl();
+    if (scriptUrl) {
+      try {
+        await fetch(scriptUrl, {
+          method: 'POST',
+          mode: 'no-cors',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify(payload),
+        });
+        return { success: true };
+      } catch (err: any) {
+        return { success: false, error: err?.message || 'Could not sync academic calendar.' };
+      }
+    }
+    return { success: false, error: res.error || 'Apps Script Web App URL not configured.' };
+  },
+
+  /**
+   * Save Faculty Directory records for a specific semester tab (Sem-1 .. Sem-8)
+   */
+  async saveFacultyDirectoryToSheet(
+    semester: number,
+    faculty: Array<{
+      id: string;
+      name: string;
+      subject: string;
+      contactNumber: string;
+      seatingRoom: string;
+      batch: string;
+    }>
+  ): Promise<{ success: boolean; error?: string }> {
+    const cleanFaculty = faculty.map((f) => ({
+      id: f.id,
+      name: f.name.trim(),
+      subject: f.subject.trim(),
+      contactNumber: f.contactNumber.trim(),
+      seatingRoom: f.seatingRoom.trim(),
+      batch: f.batch.trim(),
+    }));
+
+    const payload = {
+      action: 'SAVE_FACULTY_DIRECTORY',
+      spreadsheetId: FACULTY_DIRECTORY_SPREADSHEET_ID,
+      semester,
+      faculty: cleanFaculty,
+    };
+
+    const res = await this.postToScript(payload);
+    if (res.success) {
+      return { success: true };
+    }
+
+    const scriptUrl = this.getScriptUrl();
+    if (scriptUrl) {
+      try {
+        await fetch(scriptUrl, {
+          method: 'POST',
+          mode: 'no-cors',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify(payload),
+        });
+        return { success: true };
+      } catch (err: any) {
+        return { success: false, error: err?.message || 'Could not sync faculty directory.' };
+      }
+    }
+    return { success: false, error: res.error || 'Apps Script Web App URL not configured.' };
+  },
+
+  /**
+   * Save Exam Seating entries for a specific semester tab (`Sem-1` .. `Sem-8`)
+   */
+  async saveExamSeatingToSheet(
+    semester: number,
+    entries: any[],
+    mergeMode: 'merge_by_exam' | 'replace_all' = 'merge_by_exam'
+  ): Promise<{ success: boolean; count?: number; error?: string }> {
+    const payload = {
+      action: 'SAVE_EXAM_SEATING',
+      spreadsheetId: SEATING_SPREADSHEET_ID,
+      semester,
+      entries,
+      mergeMode,
+    };
+
+    const res = await this.postToScript(payload);
+    if (res.success) {
+      return { success: true, count: res.data?.count };
+    }
+
+    const scriptUrl = this.getScriptUrl();
+    if (scriptUrl) {
+      try {
+        await fetch(scriptUrl, {
+          method: 'POST',
+          mode: 'no-cors',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify(payload),
+        });
+        return { success: true };
+      } catch (err: any) {
+        return { success: false, error: err?.message || 'Could not save exam seating.' };
+      }
+    }
+    return { success: false, error: res.error || 'Apps Script Web App URL not configured.' };
+  },
+
+  /**
+   * Save Assignments & Deadlines for a specific semester tab (`Sem-1` .. `Sem-8`)
+   */
+  async saveAssignmentsToSheet(
+    semester: number,
+    assignments: Array<{
+      id: string;
+      name: string;
+      deadline: string;
+      subject: string;
+      details?: string;
+      documentRef?: string;
+    }>
+  ): Promise<{ success: boolean; error?: string }> {
+    const cleanAssignments = assignments.map((a) => ({
+      id: a.id,
+      name: a.name.trim(),
+      deadline: a.deadline.trim(),
+      subject: a.subject.trim(),
+      details: (a.details || '').trim(),
+      documentRef: (a.documentRef || '').trim(),
+    }));
+
+    const payload = {
+      action: 'SAVE_ASSIGNMENTS',
+      spreadsheetId: ASSIGNMENTS_SPREADSHEET_ID,
+      semester,
+      assignments: cleanAssignments,
+    };
+
+    const res = await this.postToScript(payload);
+    if (res.success) {
+      return { success: true };
+    }
+
+    const scriptUrl = this.getScriptUrl();
+    if (scriptUrl) {
+      try {
+        await fetch(scriptUrl, {
+          method: 'POST',
+          mode: 'no-cors',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify(payload),
+        });
+        return { success: true };
+      } catch (err: any) {
+        return { success: false, error: err?.message || 'Could not save assignments.' };
+      }
+    }
+    return { success: false, error: res.error || 'Apps Script Web App URL not configured.' };
+  },
+
+  /**
+   * Save Events & Competitions to the dedicated Google Sheet
+   */
+  async saveEventsToSheet(
+    events: Array<{
+      id: string;
+      title: string;
+      date: string;
+      timing: string;
+      description: string;
+      link?: string;
+      contact?: string;
+    }>
+  ): Promise<{ success: boolean; error?: string }> {
+    const cleanEvents = events.map((e) => ({
+      id: e.id,
+      title: e.title,
+      date: e.date,
+      timing: e.timing || '',
+      description: e.description || '',
+      link: e.link || '',
+      contact: e.contact || '',
+    }));
+
+    const payload = {
+      action: 'SAVE_EVENTS',
+      spreadsheetId: EVENTS_SPREADSHEET_ID,
+      events: cleanEvents,
+    };
+
+    const res = await this.postToScript(payload);
+    if (res.success) {
+      return { success: true };
+    }
+
+    const scriptUrl = this.getScriptUrl();
+    if (scriptUrl) {
+      try {
+        await fetch(scriptUrl, {
+          method: 'POST',
+          mode: 'no-cors',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify(payload),
+        });
+        return { success: true };
+      } catch (err: any) {
+        return { success: false, error: err?.message || 'Could not sync events & competitions.' };
+      }
+    }
+    return { success: false, error: res.error || 'Apps Script Web App URL not configured.' };
+  },
+
+  /**
    * Sync updated timetable schedule to Google Apps Script Web App
    */
   async saveTimetableToSheet(semester: number, schedule: any[]): Promise<{ success: boolean; error?: string }> {
@@ -1420,12 +2165,7 @@ export const adminSheetService = {
               if (m) {
                 const k = m[1].trim().toLowerCase();
                 const v = m[2].replace(/""/g, '"').trim();
-                if (k === 'is_locked') {
-                  cached.is_locked = v.toUpperCase() === 'TRUE';
-                }
-                if (k === 'lock_reason' && v) {
-                  cached.lock_reason = v;
-                }
+                applySettingKeyValue(cached, k, v);
               }
             }
             localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(cached));
@@ -1447,7 +2187,7 @@ export const adminSheetService = {
     try {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 2500);
-      const settingsUrl = `${scriptUrl}${scriptUrl.includes('?') ? '&' : '?'}action=SETTINGS`;
+      const settingsUrl = `${scriptUrl}${scriptUrl.includes('?') ? '&' : '?'}action=SETTINGS&spreadsheetId=${encodeURIComponent(adminSheetId)}`;
       const response = await fetch(settingsUrl, { signal: controller.signal });
       clearTimeout(timeoutId);
       if (!response.ok) return cached;
@@ -1456,14 +2196,7 @@ export const adminSheetService = {
       if (Array.isArray(rawSettings) && rawSettings.length > 0) {
         for (const row of rawSettings) {
           if (!row || !row[0]) continue;
-          const key = String(row[0]).trim().toLowerCase();
-          const val = row[1];
-          if (key === 'is_locked') {
-            cached.is_locked = val === true || String(val).toUpperCase() === 'TRUE';
-          }
-          if (key === 'lock_reason' && val !== undefined && String(val).trim()) {
-            cached.lock_reason = String(val).trim();
-          }
+          applySettingKeyValue(cached, row[0], row[1]);
         }
         localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(cached));
         this._lastSettingsFetch = now;
@@ -1565,6 +2298,526 @@ export const adminSheetService = {
   },
 
   /**
+   * Update active Current Semester (1-8) and Year in Admin Settings + Profile Google Sheet
+   */
+  async setCurrentSemester(
+    semester: number,
+    targetUsn: string = 'ALL'
+  ): Promise<{
+    success: boolean;
+    semester: number;
+    year: number;
+    updatedCount?: number;
+    profileSheetUpdated?: boolean;
+    settings?: PortalSettings;
+    error?: string;
+  }> {
+    const sem = Math.min(8, Math.max(1, Math.round(semester)));
+    const year = Math.ceil(sem / 2);
+    const cleanTarget = (targetUsn || 'ALL').trim().toUpperCase() || 'ALL';
+    const isAll = cleanTarget === 'ALL';
+
+    const current = this.getPortalSettings();
+    if (isAll) {
+      current.current_semester = sem;
+      localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(current));
+      this._lastSettingsFetch = Date.now() + 8000;
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('portal_settings_changed', { detail: current }));
+      }
+    }
+
+    const payload = {
+      action: 'SET_CURRENT_SEMESTER',
+      spreadsheetId: ADMIN_SPREADSHEET_ID,
+      profileSpreadsheetId: PROFILE_SPREADSHEET_ID,
+      semester: sem,
+      targetUsn: cleanTarget,
+    };
+
+    let res = await this.postToScript(payload);
+
+    if (!res.success) {
+      const scriptUrl = this.getScriptUrl();
+      if (scriptUrl) {
+        try {
+          const qs = new URLSearchParams({
+            action: 'SET_CURRENT_SEMESTER',
+            spreadsheetId: ADMIN_SPREADSHEET_ID,
+            profileSpreadsheetId: PROFILE_SPREADSHEET_ID,
+            semester: String(sem),
+            targetUsn: cleanTarget,
+          });
+          const gRes = await fetch(`${scriptUrl}${scriptUrl.includes('?') ? '&' : '?'}${qs.toString()}`);
+          if (gRes.ok) {
+            const gJson = await gRes.json();
+            if (gJson?.success) {
+              res = { success: true, data: gJson };
+            } else {
+              res = { success: false, error: gJson?.error || res.error };
+            }
+          }
+        } catch {}
+      }
+    }
+
+    if (res.success) {
+      try {
+        sessionStorage.removeItem('student_portal_profile_cache');
+      } catch {}
+      return {
+        success: true,
+        semester: sem,
+        year,
+        updatedCount: typeof res.data?.updatedCount === 'number' ? res.data.updatedCount : undefined,
+        profileSheetUpdated: Boolean(res.data?.profileSheetUpdated),
+        settings: current,
+      };
+    }
+
+    return {
+      success: false,
+      semester: sem,
+      year,
+      settings: current,
+      error: res.error || 'Could not update current semester in Google Sheets.',
+    };
+  },
+
+  /**
+   * Read the active Attendance Database scheme and configured sheet IDs/tabs
+   */
+  getAttendanceDatabaseConfig(): AttendanceDatabaseConfig {
+    const s = this.getPortalSettings();
+    const isLegacyTab = (t?: string) => !t || t === 'Sheet1';
+    return {
+      activeMode: normalizeAttendanceMode(s.attendance_sheet_mode),
+      sources: {
+        subject_lecture_total: {
+          spreadsheetId: s.attendance_sheet_1_id || ATTENDANCE_SPREADSHEET_ID,
+          sheetName: isLegacyTab(s.attendance_sheet_1_tab) ? 'TLN' : s.attendance_sheet_1_tab,
+        },
+        subject_total: {
+          spreadsheetId: s.attendance_sheet_2_id || ATTENDANCE_SCHEME2_SPREADSHEET_ID || ATTENDANCE_SPREADSHEET_ID,
+          sheetName: isLegacyTab(s.attendance_sheet_2_tab) ? 'TL' : s.attendance_sheet_2_tab,
+        },
+        total_only: {
+          spreadsheetId: s.attendance_sheet_3_id || ATTENDANCE_SCHEME3_SPREADSHEET_ID || ATTENDANCE_SPREADSHEET_ID,
+          sheetName: isLegacyTab(s.attendance_sheet_3_tab) ? 'T' : s.attendance_sheet_3_tab,
+        },
+      },
+    };
+  },
+
+  /**
+   * Switch active Attendance Database sheet mode (TLN / TL / T) & sync to Admin Settings Google Sheet
+   */
+  async setAttendanceDatabaseScheme(
+    config: AttendanceDatabaseConfig
+  ): Promise<{ success: boolean; settings: PortalSettings; error?: string }> {
+    const current = this.getPortalSettings();
+    const mode = normalizeAttendanceMode(config.activeMode);
+    current.attendance_sheet_mode = mode;
+    current.attendance_sheet_1_id = config.sources.subject_lecture_total.spreadsheetId.trim();
+    current.attendance_sheet_1_tab = (config.sources.subject_lecture_total.sheetName || '').trim() || 'TLN';
+    current.attendance_sheet_2_id = config.sources.subject_total.spreadsheetId.trim();
+    current.attendance_sheet_2_tab = (config.sources.subject_total.sheetName || '').trim() || 'TL';
+    current.attendance_sheet_3_id = config.sources.total_only.spreadsheetId.trim();
+    current.attendance_sheet_3_tab = (config.sources.total_only.sheetName || '').trim() || 'T';
+
+    localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(current));
+    this._lastSettingsFetch = Date.now() + 8000;
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('portal_settings_changed', { detail: current }));
+    }
+
+    const format = attendanceModeToShortFormat(mode);
+    const payload = {
+      action: 'SET_ATTENDANCE_SCHEME',
+      spreadsheetId: ADMIN_SPREADSHEET_ID,
+      format,
+      mode,
+    };
+
+    let res = await this.postToScript(payload);
+
+    if (!res.success) {
+      const scriptUrl = this.getScriptUrl();
+      if (scriptUrl) {
+        try {
+          const qs = new URLSearchParams({
+            action: 'SET_ATTENDANCE_SCHEME',
+            spreadsheetId: ADMIN_SPREADSHEET_ID,
+            format,
+            mode,
+          });
+          const gRes = await fetch(`${scriptUrl}${scriptUrl.includes('?') ? '&' : '?'}${qs.toString()}`);
+          if (gRes.ok) {
+            const gJson = await gRes.json();
+            if (gJson?.success) {
+              res = { success: true, data: gJson };
+            } else {
+              res = { success: false, error: gJson?.error || res.error };
+            }
+          }
+        } catch {}
+      }
+    }
+
+    if (res.success) {
+      return { success: true, settings: current };
+    }
+    return {
+      success: false,
+      settings: current,
+      error: res.error || 'Saved locally, but could not sync to Admin Google Sheet.',
+    };
+  },
+
+  /**
+   * Get Today's Schedule override status (auto | holiday | break)
+   */
+  getScheduleStatus(): {
+    mode: ScheduleOverrideMode;
+    holidayDate: string;
+    resumeDate: string;
+    reason: string;
+  } {
+    const s = this.getPortalSettings();
+    const raw = (s.schedule_mode || 'auto').toLowerCase();
+    return {
+      mode: raw === 'holiday' || raw === 'break' ? raw : 'auto',
+      holidayDate: s.schedule_holiday_date || '',
+      resumeDate: s.schedule_resume_date || '',
+      reason: s.schedule_reason || '',
+    };
+  },
+
+  /**
+   * Update Today's Schedule mode (Regular / Holiday Today / Semester Break),
+   * sync to Admin Settings Google Sheet, and optionally record Holiday Today in Academic Calendar (Sem-N).
+   */
+  async setScheduleStatus(params: {
+    mode: ScheduleOverrideMode;
+    holidayDate?: string;
+    resumeDate?: string;
+    reason?: string;
+    addToCalendar?: boolean;
+    semester?: number;
+  }): Promise<{
+    success: boolean;
+    calendarAdded?: boolean;
+    settings: PortalSettings;
+    error?: string;
+  }> {
+    const current = this.getPortalSettings();
+    const mode: ScheduleOverrideMode =
+      params.mode === 'holiday' || params.mode === 'break' ? params.mode : 'auto';
+    const holidayDate = (params.holidayDate || '').trim();
+    const resumeDate = (params.resumeDate || '').trim();
+    const reason = (params.reason || '').trim();
+
+    current.schedule_mode = mode;
+    current.schedule_holiday_date = holidayDate;
+    current.schedule_resume_date = resumeDate;
+    current.schedule_reason = reason;
+
+    localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(current));
+    this._lastSettingsFetch = Date.now() + 8000;
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('portal_settings_changed', { detail: current }));
+    }
+
+    const payload = {
+      action: 'SET_SCHEDULE_STATUS',
+      spreadsheetId: ADMIN_SPREADSHEET_ID,
+      schedule_mode: mode,
+      schedule_holiday_date: holidayDate,
+      schedule_resume_date: resumeDate,
+      schedule_reason: reason,
+    };
+
+    let res = await this.postToScript(payload);
+    if (!res.success) {
+      const scriptUrl = this.getScriptUrl();
+      if (scriptUrl) {
+        try {
+          const qs = new URLSearchParams({
+            action: 'SET_SCHEDULE_STATUS',
+            spreadsheetId: ADMIN_SPREADSHEET_ID,
+            schedule_mode: mode,
+            schedule_holiday_date: holidayDate,
+            schedule_resume_date: resumeDate,
+            schedule_reason: reason,
+          });
+          const gRes = await fetch(`${scriptUrl}${scriptUrl.includes('?') ? '&' : '?'}${qs.toString()}`);
+          if (gRes.ok) {
+            const gJson = await gRes.json();
+            if (gJson?.success) {
+              res = { success: true, data: gJson };
+            } else {
+              res = { success: false, error: gJson?.error || res.error };
+            }
+          }
+        } catch {}
+      }
+    }
+
+    let calendarAdded = false;
+    if (mode === 'holiday' && params.addToCalendar && holidayDate) {
+      try {
+        const sem = params.semester || current.current_semester || 3;
+        const { academicCalendarService } = await import('./academicCalendarService');
+        const calRes = await academicCalendarService.fetchSemesterCalendar(sem, true);
+        const existing = calRes.success && calRes.data ? calRes.data : [];
+        const holidayTitle = reason || 'Declared Holiday';
+        const alreadyExists = existing.some(
+          (ev) =>
+            ev.date === holidayDate &&
+            ev.category === 'Holiday' &&
+            ev.title.trim().toLowerCase() === holidayTitle.toLowerCase()
+        );
+        const nextList = alreadyExists
+          ? existing
+          : [
+              ...existing,
+              {
+                id: `cal-s${sem}-${Date.now()}`,
+                semester: sem,
+                date: holidayDate,
+                endDate: '',
+                title: holidayTitle,
+                category: 'Holiday',
+                description: 'Marked from Admin Schedule Override',
+              },
+            ];
+        const saveCalRes = await this.saveAcademicCalendarToSheet(sem, nextList);
+        if (saveCalRes.success) {
+          academicCalendarService.clearCache(sem);
+          calendarAdded = !alreadyExists;
+        }
+      } catch {
+        // Non-fatal if calendar sync fails
+      }
+    }
+
+    if (res.success) {
+      return { success: true, calendarAdded, settings: current };
+    }
+    return {
+      success: false,
+      calendarAdded,
+      settings: current,
+      error: res.error || 'Saved locally, but could not sync to Admin Google Sheet.',
+    };
+  },
+
+  _cachedPortalSections: null as PortalSectionsConfig | null,
+  _lastPortalSectionsFetch: 0,
+
+  /**
+   * Read Portal Sections visibility config from memory or localStorage
+   */
+  getPortalSections(): PortalSectionsConfig {
+    if (this._cachedPortalSections) return this._cachedPortalSections;
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.PORTAL_SECTIONS);
+      if (raw) {
+        const normalized = normalizePortalSections(JSON.parse(raw));
+        this._cachedPortalSections = normalized;
+        return normalized;
+      }
+    } catch {}
+    const defaults = { ...DEFAULT_PORTAL_SECTIONS };
+    this._cachedPortalSections = defaults;
+    return defaults;
+  },
+
+  /**
+   * Save Portal Sections visibility config locally and optionally emit change event
+   */
+  setPortalSections(
+    sections: PortalSectionsConfig,
+    emitEvent = true,
+    cooldownMs = 0
+  ): PortalSectionsConfig {
+    const normalized = normalizePortalSections(sections);
+    this._cachedPortalSections = normalized;
+    this._lastPortalSectionsFetch = Date.now() + cooldownMs;
+    try {
+      localStorage.setItem(STORAGE_KEYS.PORTAL_SECTIONS, JSON.stringify(normalized));
+    } catch (e) {
+      console.warn('Error saving portal sections to localStorage:', e);
+    }
+    if (emitEvent && typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('portal_sections_changed', { detail: normalized })
+      );
+    }
+    return normalized;
+  },
+
+  /**
+   * Fetch live Portal Sections visibility from 'PortalSections' tab via Apps Script & GViz CSV
+   */
+  async fetchPortalSections(force = false): Promise<PortalSectionsConfig> {
+    const cached = this.getPortalSections();
+    const now = Date.now();
+
+    if (this._lastPortalSectionsFetch && this._lastPortalSectionsFetch > now) {
+      return cached;
+    }
+    if (!force && this._lastPortalSectionsFetch && now - this._lastPortalSectionsFetch < 2000) {
+      return cached;
+    }
+
+    const adminSheetId = ADMIN_SPREADSHEET_ID;
+    const scriptUrl = this.getScriptUrl();
+
+    // 1. Zero-cache Apps Script / proxy fetch when forced
+    if (force && (scriptUrl || (typeof window !== 'undefined' && !import.meta.env.DEV))) {
+      const endpoints: string[] = [];
+      if (typeof window !== 'undefined' && !import.meta.env.DEV) {
+        endpoints.push(
+          `/api/admin-proxy?action=GET_PORTAL_SECTIONS&spreadsheetId=${encodeURIComponent(adminSheetId)}&_cb=${now}`
+        );
+      }
+      if (scriptUrl) {
+        endpoints.push(
+          `${scriptUrl}${scriptUrl.includes('?') ? '&' : '?'}action=GET_PORTAL_SECTIONS&spreadsheetId=${encodeURIComponent(adminSheetId)}&_cb=${now}`
+        );
+      }
+
+      for (const endpoint of endpoints) {
+        try {
+          const ctrl = new AbortController();
+          const tid = setTimeout(() => ctrl.abort(), 3000);
+          const response = await fetch(endpoint, { signal: ctrl.signal });
+          clearTimeout(tid);
+
+          if (response.ok) {
+            const json = await response.json();
+            if (json.success && Array.isArray(json.sections)) {
+              const parsed = parsePortalSectionsRows(json.sections, false);
+              if (parsed) {
+                const changed = !arePortalSectionsEqual(cached, parsed);
+                return this.setPortalSections(parsed, changed);
+              }
+            }
+          }
+        } catch {
+          // Try next endpoint / GViz fallback
+        }
+      }
+    }
+
+    // 2. Direct GViz CSV fetch checking 'PortalSections' tab
+    if (adminSheetId) {
+      const isDev = import.meta.env.DEV;
+      for (const sheetName of PORTAL_SECTIONS_SHEET_NAMES) {
+        try {
+          const cacheBuster = `&_cb=${Date.now()}`;
+          const gvizUrl = isDev
+            ? `/api/sheets-proxy/spreadsheets/d/${adminSheetId}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(sheetName)}&headers=1${cacheBuster}`
+            : `https://docs.google.com/spreadsheets/d/${adminSheetId}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(sheetName)}&headers=1${cacheBuster}`;
+          const ctrl = new AbortController();
+          const tid = setTimeout(() => ctrl.abort(), 2200);
+          const res = await fetch(gvizUrl, { signal: ctrl.signal });
+          clearTimeout(tid);
+
+          if (res.ok) {
+            const text = await res.text();
+            if (text && !text.includes('<!DOCTYPE html>')) {
+              const rows = parseCSV(text);
+              const parsed = parsePortalSectionsRows(rows, true);
+              if (parsed) {
+                const changed = !arePortalSectionsEqual(cached, parsed);
+                return this.setPortalSections(parsed, changed);
+              }
+            }
+          }
+        } catch {
+          // Try next sheet name
+        }
+      }
+    }
+
+    return cached;
+  },
+
+  /**
+   * Persist updated Portal Sections visibility to 'PortalSections' tab in Admin Google Sheet
+   */
+  async savePortalSections(
+    sections: PortalSectionsConfig
+  ): Promise<{ success: boolean; data: PortalSectionsConfig; error?: string }> {
+    const normalized = this.setPortalSections(sections, true, 8000);
+    const adminEmail = this.getAdminUser()?.email || 'Administrator';
+    const scriptUrl = this.getScriptUrl();
+    const adminSheetId = ADMIN_SPREADSHEET_ID;
+
+    let synced = false;
+    let lastError: string | undefined;
+
+    const payload = {
+      action: 'SET_PORTAL_SECTIONS',
+      spreadsheetId: adminSheetId,
+      sections: normalized,
+      updatedBy: adminEmail,
+    };
+
+    if (typeof window !== 'undefined' && !import.meta.env.DEV) {
+      try {
+        const res = await fetch('/api/admin-proxy', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        if (res.ok) {
+          const json = await res.json();
+          if (json.success !== false) {
+            synced = true;
+          } else {
+            lastError = json.error;
+          }
+        }
+      } catch (err: any) {
+        lastError = err?.message;
+      }
+    }
+
+    if (!synced && scriptUrl) {
+      try {
+        const getUrl = `${scriptUrl}${scriptUrl.includes('?') ? '&' : '?'}action=SET_PORTAL_SECTIONS&sections=${encodeURIComponent(JSON.stringify(normalized))}&updatedBy=${encodeURIComponent(adminEmail)}&spreadsheetId=${encodeURIComponent(adminSheetId)}`;
+        const getRes = await fetch(getUrl).catch(() => null);
+        if (getRes && getRes.ok) {
+          synced = true;
+        }
+      } catch {}
+
+      if (!synced) {
+        try {
+          await fetch(scriptUrl, {
+            method: 'POST',
+            mode: 'no-cors',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify(payload),
+          });
+          synced = true;
+        } catch (err: any) {
+          lastError = err?.message || lastError;
+        }
+      }
+    }
+
+    return {
+      success: synced || !scriptUrl,
+      data: normalized,
+      error: !synced && scriptUrl ? lastError || 'Unable to save section settings. Please try again.' : undefined,
+    };
+  },
+
+  /**
    * Calculate aggregated Admin Dashboard stats
    */
   getAdminStats(passedLogs?: LoginLog[]): AdminStats {
@@ -1587,6 +2840,61 @@ export const adminSheetService = {
       pending_change_requests: pendingRequests,
       is_portal_locked: settings.is_locked,
       blocked_users_count: this.getBlockedUsers().length,
+    };
+  },
+
+  /**
+   * Fetch a student's idle-synced Drive activity log (.jsonl) via Apps Script
+   */
+  async fetchStudentActivityLogs(usn: string): Promise<{
+    success: boolean;
+    events: StudentActivityEvent[];
+    lastUpdated?: string | null;
+    error?: string;
+  }> {
+    const cleanUsn = usn.trim().toUpperCase();
+    if (!cleanUsn) {
+      return { success: false, events: [], error: 'Student USN is required.' };
+    }
+
+    const scriptUrl = this.getScriptUrl();
+    if (!scriptUrl) {
+      return { success: false, events: [], error: 'Backend endpoint not configured.' };
+    }
+
+    const tryFetch = async (url: string) => {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 9000);
+      try {
+        const res = await fetch(url, { cache: 'no-store', signal: controller.signal });
+        if (!res.ok) return null;
+        return await res.json();
+      } catch {
+        return null;
+      } finally {
+        clearTimeout(timeoutId);
+      }
+    };
+
+    const query = `action=GET_ACTIVITY_LOGS&usn=${encodeURIComponent(cleanUsn)}&folderId=${encodeURIComponent(ACTIVITY_LOGS_DRIVE_FOLDER_ID)}&spreadsheetId=${encodeURIComponent(ADMIN_SPREADSHEET_ID)}`;
+    let json = await tryFetch(`${scriptUrl}${scriptUrl.includes('?') ? '&' : '?'}${query}`);
+
+    if (!json && typeof window !== 'undefined' && !window.location.hostname.includes('localhost')) {
+      json = await tryFetch(`/.netlify/functions/admin-proxy?${query}`);
+    }
+
+    if (json && json.success) {
+      return {
+        success: true,
+        events: Array.isArray(json.events) ? json.events : [],
+        lastUpdated: json.lastUpdated || null,
+      };
+    }
+
+    return {
+      success: false,
+      events: [],
+      error: json?.error || 'Could not load student activity logs.',
     };
   },
 

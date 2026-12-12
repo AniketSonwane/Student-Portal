@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback, useDeferredValue } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Shield,
@@ -14,13 +14,13 @@ import {
   AlertTriangle,
   ArrowLeft,
   Eye,
-  ChevronRight,
   Sparkles,
   UserCheck,
   RefreshCw,
   Download,
   Calendar,
   CalendarDays,
+  CalendarRange,
   Clock,
   Plus,
   Trash2,
@@ -31,19 +31,64 @@ import {
   Upload,
   FolderUp,
   UserX,
+  Sliders,
+  BookOpen,
+  CalendarCheck,
+  Layers,
+  FolderOpen,
+  User,
+  Settings,
+  EyeOff,
+  Wrench,
+  Activity,
+  Megaphone,
+  Trophy,
+  Database,
+  CalendarOff,
+  ChevronDown,
+  Armchair,
+  BarChart3,
+  ClipboardList,
 } from 'lucide-react';
-import { adminSheetService } from '../../services/adminSheetService';
+import { adminSheetService, DEFAULT_PORTAL_SECTIONS } from '../../services/adminSheetService';
 import { profileService } from '../../services/profile';
+import { marksService } from '../../services/marks';
 import { timetableService, DAYS_OF_WEEK, TIMETABLE_TIMINGS_PRESETS } from '../../services/timetable';
 import { examDatesService } from '../../services/examDates';
 import { noticeService, getNowISTDateTimeString, formatToISTISO } from '../../services/noticeService';
 import { semesterDataService, SemesterDriveFile, formatFileSize } from '../../services/semesterData';
+import { notificationService } from '../../services/notificationService';
 import { DaySchedule, LectureItem, DayName } from '../../types/timetable';
 import { ExamDateItem, ExamType } from '../../types/exam';
 import { NoticeItem, NoticeDocument } from '../../types/notice';
-import { LoginLog, ChangeRequest, PortalSettings, AdminStats, BlockedUser } from '../../types/admin';
+import {
+  LoginLog,
+  ChangeRequest,
+  PortalSettings,
+  AdminStats,
+  BlockedUser,
+  PortalSectionKey,
+  PortalSectionStatus,
+  PortalSectionsConfig,
+  PORTAL_SECTION_DEFINITIONS,
+  StudentActivityEvent,
+} from '../../types/admin';
 import { Student } from '../../types/auth';
 import { ThemeToggle } from '../../components/common/ThemeToggle';
+import { StudentActivityModal } from '../../components/admin/StudentActivityModal';
+import { AdminNotificationsModal } from '../../components/admin/AdminNotificationsModal';
+import { AdminAcademicCalendarModal } from '../../components/admin/AdminAcademicCalendarModal';
+import { AdminEventsModal } from '../../components/admin/AdminEventsModal';
+import { AdminAttendanceDatabaseModal } from '../../components/admin/AdminAttendanceDatabaseModal';
+import { AdminScheduleStatusModal } from '../../components/admin/AdminScheduleStatusModal';
+import { AdminFacultyDirectoryModal } from '../../components/admin/AdminFacultyDirectoryModal';
+import { AdminSeatingModal } from '../../components/admin/AdminSeatingModal';
+import { AdminAssignmentsModal } from '../../components/admin/AdminAssignmentsModal';
+import { AdminSystemHealthModal } from '../../components/admin/AdminSystemHealthModal';
+import { AdminAnalyticsModal } from '../../components/admin/AdminAnalyticsModal';
+import { AdminSavingOverlay } from '../../components/admin/AdminSavingOverlay';
+import { ATTENDANCE_SCHEME_OPTIONS, AttendanceSheetMode } from '../../types/attendance';
+import { ScheduleOverrideMode } from '../../types/admin';
 import { ROUTES, APP_CONFIG } from '../../utils/constants';
 import { useAuth } from '../../hooks/useAuth';
 
@@ -78,6 +123,12 @@ export const AdminPortalPage: React.FC = () => {
   const [showLockConfirmModal, setShowLockConfirmModal] = useState(false);
   const [lockReasonInput, setLockReasonInput] = useState(settings.lock_reason || 'System maintenance in progress.');
   const [isUpdatingLock, setIsUpdatingLock] = useState(false);
+  const [showCurrentSemesterModal, setShowCurrentSemesterModal] = useState(false);
+  const [selectedSemesterDraft, setSelectedSemesterDraft] = useState<number>(() => settings.current_semester || 3);
+  const [semesterTargetUsn, setSemesterTargetUsn] = useState<string>('ALL');
+  const [semesterPickerSearch, setSemesterPickerSearch] = useState('');
+  const [isUpdatingSemester, setIsUpdatingSemester] = useState(false);
+  const [semesterActionMsg, setSemesterActionMsg] = useState<{ text: string; isError?: boolean } | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
   // Academic Management States
@@ -86,6 +137,41 @@ export const AdminPortalPage: React.FC = () => {
   const [showNoticesManagerModal, setShowNoticesManagerModal] = useState(false);
   const [showSemesterDataUploadModal, setShowSemesterDataUploadModal] = useState(false);
   const [showBlockedUsersModal, setShowBlockedUsersModal] = useState(false);
+  const [showPortalSectionsModal, setShowPortalSectionsModal] = useState(false);
+  const [showNotificationsModal, setShowNotificationsModal] = useState(false);
+  const [showAcademicCalendarModal, setShowAcademicCalendarModal] = useState(false);
+  const [showEventsModal, setShowEventsModal] = useState(false);
+  const [showAttendanceDbModal, setShowAttendanceDbModal] = useState(false);
+  const [showScheduleStatusModal, setShowScheduleStatusModal] = useState(false);
+  const [showFacultyDirectoryModal, setShowFacultyDirectoryModal] = useState(false);
+  const [showSeatingModal, setShowSeatingModal] = useState(false);
+  const [showAssignmentsModal, setShowAssignmentsModal] = useState(false);
+  const [showSystemHealthModal, setShowSystemHealthModal] = useState(false);
+  const [showAnalyticsModal, setShowAnalyticsModal] = useState(false);
+  const [activeAttendanceMode, setActiveAttendanceMode] = useState<AttendanceSheetMode>(() =>
+    adminSheetService.getAttendanceDatabaseConfig().activeMode
+  );
+  const [activeScheduleMode, setActiveScheduleMode] = useState<ScheduleOverrideMode>(() =>
+    adminSheetService.getScheduleStatus().mode
+  );
+  const [notificationsCount, setNotificationsCount] = useState<number>(() =>
+    notificationService.getLocalNotifications().length
+  );
+
+  // Portal Sections Live Visibility state
+  const [portalSections, setPortalSections] = useState<PortalSectionsConfig>(() =>
+    adminSheetService.getPortalSections()
+  );
+  const [isLoadingPortalSections, setIsLoadingPortalSections] = useState(false);
+  const [isSavingPortalSections, setIsSavingPortalSections] = useState(false);
+  const [savingSectionKey, setSavingSectionKey] = useState<PortalSectionKey | 'ALL' | null>(null);
+  const [sectionActionMessage, setSectionActionMessage] = useState<string | null>(null);
+
+  // Per-student Drive Activity Viewer state
+  const [activityModalStudent, setActivityModalStudent] = useState<Student | null>(null);
+  const [activityEvents, setActivityEvents] = useState<StudentActivityEvent[]>([]);
+  const [isLoadingActivity, setIsLoadingActivity] = useState(false);
+  const [activityError, setActivityError] = useState<string | null>(null);
 
   // Block User Manager state
   const [blockedUsers, setBlockedUsers] = useState<BlockedUser[]>(() => adminSheetService.getBlockedUsers());
@@ -125,7 +211,10 @@ export const AdminPortalPage: React.FC = () => {
   // Change Details Modal state
   const [showChangeRequestsModal, setShowChangeRequestsModal] = useState<boolean>(false);
   const [changeSearchQuery, setChangeSearchQuery] = useState<string>('');
+  const [changeStatusFilter, setChangeStatusFilter] = useState<'PENDING' | 'HISTORY' | 'ALL'>('PENDING');
+  const [changeAdminNotes, setChangeAdminNotes] = useState<Record<string, string>>({});
   const [changeActionMessage, setChangeActionMessage] = useState<string | null>(null);
+  const [changeActionIsError, setChangeActionIsError] = useState<boolean>(false);
   const [resolvingRequestId, setResolvingRequestId] = useState<string | null>(null);
 
   // Notices Manager state
@@ -191,7 +280,7 @@ export const AdminPortalPage: React.FC = () => {
 
   // Exam Dates Manager state
   const [allExamDates, setAllExamDates] = useState<ExamDateItem[]>([]);
-  const [examSemesterFilter, setExamSemesterFilter] = useState<'ALL' | '1' | '2' | '3'>('ALL');
+  const [examSemesterFilter, setExamSemesterFilter] = useState<string>('ALL');
   const [examTypeFilter, setExamTypeFilter] = useState<'ALL' | 'CAE-1' | 'CAE-2' | 'Unit Test' | 'ESE'>('ALL');
   const [isLoadingExams, setIsLoadingExams] = useState(false);
   const [isSavingExam, setIsSavingExam] = useState(false);
@@ -329,6 +418,94 @@ export const AdminPortalPage: React.FC = () => {
     }
   }, [showBlockedUsersModal]);
 
+  // Load and subscribe to live PortalSections visibility config
+  useEffect(() => {
+    const handleSectionsChanged = (e: Event) => {
+      const customEvt = e as CustomEvent<PortalSectionsConfig>;
+      if (customEvt.detail) {
+        setPortalSections(customEvt.detail);
+      }
+    };
+    window.addEventListener('portal_sections_changed', handleSectionsChanged);
+    adminSheetService.fetchPortalSections(true).then((sec) => setPortalSections(sec));
+    return () => {
+      window.removeEventListener('portal_sections_changed', handleSectionsChanged);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (showPortalSectionsModal) {
+      setIsLoadingPortalSections(true);
+      adminSheetService
+        .fetchPortalSections(true)
+        .then((sec) => setPortalSections(sec))
+        .finally(() => setIsLoadingPortalSections(false));
+    }
+  }, [showPortalSectionsModal]);
+
+  const handleSetPortalSectionStatus = async (
+    key: PortalSectionKey,
+    status: PortalSectionStatus
+  ) => {
+    if (portalSections[key] === status) return;
+    const next: PortalSectionsConfig = {
+      ...portalSections,
+      [key]: status,
+    };
+    const label = PORTAL_SECTION_DEFINITIONS.find((d) => d.key === key)?.label || key;
+    const statusText =
+      status === 'enabled'
+        ? 'Enabled (Visible & Active)'
+        : status === 'maintenance'
+        ? 'Maintenance (Visible, Not Clickable)'
+        : 'Disabled (Hidden)';
+
+    setPortalSections(next);
+    setSavingSectionKey(key);
+    setIsSavingPortalSections(true);
+    setSectionActionMessage(null);
+    try {
+      const res = await adminSheetService.savePortalSections(next);
+      setPortalSections(res.data);
+      setSectionActionMessage(
+        res.success
+          ? `${label} is now ${statusText}.`
+          : `${label} could not be saved: ${res.error || 'Please try again.'}`
+      );
+    } finally {
+      setSavingSectionKey(null);
+      setIsSavingPortalSections(false);
+    }
+  };
+
+  const handleEnableAllPortalSections = async () => {
+    const next: PortalSectionsConfig = { ...DEFAULT_PORTAL_SECTIONS };
+    setPortalSections(next);
+    setSavingSectionKey('ALL');
+    setIsSavingPortalSections(true);
+    setSectionActionMessage(null);
+    try {
+      const res = await adminSheetService.savePortalSections(next);
+      setPortalSections(res.data);
+      setSectionActionMessage(
+        res.success
+          ? 'All portal sections are now enabled.'
+          : `Could not enable all sections: ${res.error || 'Please try again.'}`
+      );
+    } finally {
+      setSavingSectionKey(null);
+      setIsSavingPortalSections(false);
+    }
+  };
+
+  const enabledSectionsCount = useMemo(() => {
+    let enabled = 0;
+    for (const d of PORTAL_SECTION_DEFINITIONS) {
+      if ((portalSections[d.key] || 'enabled') === 'enabled') enabled++;
+    }
+    return enabled;
+  }, [portalSections]);
+
   // All users combined with block status for the Block User manager
   const { displayBlockUsers, totalBlockListCount, activeBlockListCount } = useMemo(() => {
     const matchedBlockedKeys = new Set<string>();
@@ -416,9 +593,24 @@ export const AdminPortalPage: React.FC = () => {
     );
   }, [existingSemFiles, semFilesFilterQuery]);
 
+  const pendingRequestsCount = useMemo(
+    () => requests.filter((r) => (r.status || 'PENDING').toUpperCase() === 'PENDING').length,
+    [requests]
+  );
+
+  const historyRequestsCount = useMemo(
+    () => requests.filter((r) => (r.status || 'PENDING').toUpperCase() !== 'PENDING').length,
+    [requests]
+  );
+
   // Filtered Change Requests
   const filteredChangeRequests = useMemo(() => {
     let list = requests;
+    if (changeStatusFilter === 'PENDING') {
+      list = list.filter((r) => (r.status || 'PENDING').toUpperCase() === 'PENDING');
+    } else if (changeStatusFilter === 'HISTORY') {
+      list = list.filter((r) => (r.status || 'PENDING').toUpperCase() !== 'PENDING');
+    }
     if (changeSearchQuery.trim()) {
       const q = changeSearchQuery.toLowerCase();
       list = list.filter((r) =>
@@ -427,11 +619,12 @@ export const AdminPortalPage: React.FC = () => {
         (r.field_name || '').toLowerCase().includes(q) ||
         (r.old_value || '').toLowerCase().includes(q) ||
         (r.new_value || '').toLowerCase().includes(q) ||
-        (r.reason || '').toLowerCase().includes(q)
+        (r.reason || '').toLowerCase().includes(q) ||
+        (r.admin_note || '').toLowerCase().includes(q)
       );
     }
     return list;
-  }, [requests, changeSearchQuery]);
+  }, [requests, changeStatusFilter, changeSearchQuery]);
 
   const handleAddLecture = (e: React.FormEvent) => {
     e.preventDefault();
@@ -570,6 +763,15 @@ export const AdminPortalPage: React.FC = () => {
 
     if (res.success && res.data) {
       setAllExamDates((prev) => [res.data!, ...prev]);
+      void notificationService.createNotification({
+        type: 'EXAM',
+        title: `New Exam: ${res.data.examType} • ${res.data.subjectCode}`,
+        message: `${res.data.subjectName} scheduled on ${res.data.date} (${res.data.timings})${res.data.venue ? ` at ${res.data.venue}` : ''}.`,
+        section: 'Exam Dates',
+        targetSemester: String(res.data.semester),
+        route: ROUTES.EXAM_DATES,
+        createdBy: adminUser?.email || 'Administrator',
+      });
       setExamSaveSuccess(true);
       setNewExamCode('');
       setNewExamName('');
@@ -618,6 +820,15 @@ export const AdminPortalPage: React.FC = () => {
       setAllExamDates((prev) =>
         prev.map((item) => (item.id === editingExamId ? res.data! : item))
       );
+      void notificationService.createNotification({
+        type: 'EXAM',
+        title: `Exam Updated: ${res.data.examType} • ${res.data.subjectCode}`,
+        message: `${res.data.subjectName} updated to ${res.data.date} (${res.data.timings})${res.data.venue ? ` at ${res.data.venue}` : ''}.`,
+        section: 'Exam Dates',
+        targetSemester: String(res.data.semester),
+        route: ROUTES.EXAM_DATES,
+        createdBy: adminUser?.email || 'Administrator',
+      });
       setExamSaveSuccess(true);
       setEditingExamId(null);
       setTimeout(() => setExamSaveSuccess(false), 3000);
@@ -752,6 +963,15 @@ export const AdminPortalPage: React.FC = () => {
 
       if (res.success) {
         setNoticePublishSuccess(true);
+        void notificationService.createNotification({
+          type: 'NOTICE',
+          title: `New Notice: ${newNoticeTitle.trim()}`,
+          message: newNoticeContent.trim().slice(0, 140) || 'A new announcement has been published.',
+          section: 'Notices',
+          targetSemester: String(newNoticeSemester),
+          route: ROUTES.NOTICES,
+          createdBy: adminUser?.email || 'Administrator',
+        });
         if (res.data) {
           setAllNotices((prev) => [res.data!, ...prev.filter((n) => n.id !== res.data!.id)]);
         } else {
@@ -772,7 +992,7 @@ export const AdminPortalPage: React.FC = () => {
         );
         setTimeout(() => setNoticePublishSuccess(false), 4000);
       } else {
-        setNoticeError(res.error || 'Failed to publish notice. Check your Google Apps Script configuration.');
+        setNoticeError(res.error || 'Failed to publish notice. Please try again.');
       }
     } catch (err: any) {
       setNoticeError(err?.message || 'Unexpected error while publishing notice.');
@@ -884,6 +1104,15 @@ export const AdminPortalPage: React.FC = () => {
           )
         );
         setNoticePublishSuccess(true);
+        void notificationService.createNotification({
+          type: 'NOTICE',
+          title: `Notice Updated: ${editNoticeTitle.trim()}`,
+          message: editNoticeContent.trim().slice(0, 140) || 'An announcement was updated.',
+          section: 'Notices',
+          targetSemester: String(editNoticeSemester),
+          route: ROUTES.NOTICES,
+          createdBy: adminUser?.email || 'Administrator',
+        });
         setTimeout(() => setNoticePublishSuccess(false), 4000);
         setEditingNoticeId(null);
         setEditNoticeNewFiles([]);
@@ -999,6 +1228,15 @@ export const AdminPortalPage: React.FC = () => {
         setSemUploadSuccessMsg(
           `Successfully uploaded ${preparedFiles.length} file(s) for Semester ${semDataUploadSemester}!`
         );
+        void notificationService.createNotification({
+          type: 'SEMESTER_DATA',
+          title: `New Semester ${semDataUploadSemester} Data`,
+          message: `${preparedFiles.length} file${preparedFiles.length > 1 ? 's' : ''} uploaded${semDataSubject.trim() ? ` for ${semDataSubject.trim().toUpperCase()}` : ''}${semDataTopic.trim() ? ` — ${semDataTopic.trim()}` : ''}.`,
+          section: 'Semester Data',
+          targetSemester: String(semDataUploadSemester),
+          route: ROUTES.SEMESTER_DATA,
+          createdBy: adminUser?.email || 'Administrator',
+        });
         setSemFilesToUpload([]);
         setSemDataTopic('');
         setShowSemUploadForm(false);
@@ -1062,37 +1300,56 @@ export const AdminPortalPage: React.FC = () => {
   }, [allStudents, studentSearchQuery]);
 
   const [logStatusFilter, setLogStatusFilter] = useState<'ALL' | 'SUCCESS' | 'DENIED'>('ALL');
+  const LOGS_PAGE_SIZE = 100;
+  const [visibleLogsCount, setVisibleLogsCount] = useState(LOGS_PAGE_SIZE);
+  const deferredLogSearch = useDeferredValue(logSearch);
 
   // Filtered Logs (includes successful, denied, blocked, and unknown login attempts)
   const filteredLogs = useMemo(() => {
+    const q = deferredLogSearch.toLowerCase().trim();
     return logs.filter((log) => {
       if (logStatusFilter === 'SUCCESS' && log.status !== 'SUCCESS') return false;
       if (logStatusFilter === 'DENIED' && log.status !== 'DENIED' && log.status !== 'BLOCKED') return false;
 
-      const q = logSearch.toLowerCase().trim();
       if (!q) return true;
 
-      const matchesSearch =
+      return (
         log.student_name.toLowerCase().includes(q) ||
         log.email.toLowerCase().includes(q) ||
         log.usn.toLowerCase().includes(q) ||
         (log.device && log.device.toLowerCase().includes(q)) ||
-        (log.reason && log.reason.toLowerCase().includes(q));
-
-      return matchesSearch;
+        (log.reason && log.reason.toLowerCase().includes(q))
+      );
     });
-  }, [logs, logSearch, logStatusFilter]);
+  }, [logs, deferredLogSearch, logStatusFilter]);
+
+  useEffect(() => {
+    setVisibleLogsCount(LOGS_PAGE_SIZE);
+  }, [deferredLogSearch, logStatusFilter]);
+
+  const visibleLogs = useMemo(
+    () => filteredLogs.slice(0, visibleLogsCount),
+    [filteredLogs, visibleLogsCount]
+  );
 
   // Refresh All Data directly
   const refreshData = async () => {
     setIsRefreshing(true);
     try {
-      const [live, blockedList] = await Promise.all([
+      const [live, blockedList, liveSections, liveNotifications] = await Promise.all([
         adminSheetService.fetchLiveFromSheet(),
         adminSheetService.fetchBlockedUsers(true).catch(() => adminSheetService.getBlockedUsers()),
+        adminSheetService.fetchPortalSections(true).catch(() => adminSheetService.getPortalSections()),
+        notificationService.fetchNotifications(true).catch(() => notificationService.getLocalNotifications()),
       ]);
+      if (Array.isArray(liveNotifications)) {
+        setNotificationsCount(liveNotifications.length);
+      }
       if (Array.isArray(blockedList)) {
         setBlockedUsers(blockedList);
+      }
+      if (liveSections) {
+        setPortalSections(liveSections);
       }
       profileService.fetchAllStudents(true).then((res) => {
         if (res.success && res.data && res.data.length > 0) {
@@ -1184,11 +1441,13 @@ export const AdminPortalPage: React.FC = () => {
           });
 
           adminGsiButtonRef.current.innerHTML = '';
+          const containerW = adminGsiButtonRef.current.clientWidth || 280;
+          const buttonWidth = Math.min(300, Math.max(200, Math.floor(containerW - 12)));
           window.google.accounts.id.renderButton(adminGsiButtonRef.current, {
             type: 'standard',
             theme: document.documentElement.classList.contains('dark') ? 'filled_black' : 'outline',
             size: 'large',
-            width: 320,
+            width: buttonWidth,
             text: 'signin_with',
             shape: 'rectangular',
             logo_alignment: 'left',
@@ -1299,22 +1558,181 @@ export const AdminPortalPage: React.FC = () => {
     }
   };
 
-  // Handle Request Done / Dismiss Action
+  const showChangeFeedback = (message: string, isError = false) => {
+    setChangeActionIsError(isError);
+    setChangeActionMessage(message);
+    setTimeout(() => {
+      setChangeActionMessage((prev) => (prev === message ? null : prev));
+    }, 4500);
+  };
+
+  // Approve & apply Change Request directly to Profile Sheet
+  const handleApproveChangeRequest = async (req: ChangeRequest) => {
+    setResolvingRequestId(req.id);
+    const note = (changeAdminNotes[req.id] || '').trim();
+    try {
+      const res = await adminSheetService.approveChangeRequest(req, note);
+      if (res.success) {
+        const wasPending = (req.status || 'PENDING').toUpperCase() === 'PENDING';
+        setRequests((prev) =>
+          prev.map((r) =>
+            r.id === req.id ? { ...r, status: 'APPROVED', admin_note: note } : r
+          )
+        );
+        if (wasPending) {
+          setStats((prev) => ({
+            ...prev,
+            pending_change_requests: Math.max(0, prev.pending_change_requests - 1),
+          }));
+        }
+        setChangeAdminNotes((prev) => {
+          const next = { ...prev };
+          delete next[req.id];
+          return next;
+        });
+        showChangeFeedback(
+          res.marksUpdated
+            ? `Approved ${req.student_usn} (${req.field_name}) and updated Semester ${res.semester || ''} (${res.sheetName || 'Subject Sheet'}).`
+            : res.profileUpdated
+            ? `Approved ${req.student_usn} (${req.field_name}) and updated Profile Sheet.`
+            : `Marked ${req.student_usn} (${req.field_name}) approved.`
+        );
+        if (res.marksUpdated) {
+          marksService.clearCache(res.semester);
+        } else {
+          void profileService.fetchAllStudents(true);
+        }
+        refreshData();
+      } else {
+        showChangeFeedback(res.error || 'Failed to approve change request.', true);
+      }
+    } catch {
+      showChangeFeedback('Unexpected error while approving change request.', true);
+    } finally {
+      setResolvingRequestId(null);
+    }
+  };
+
+  // Reject Change Request without modifying Profile Sheet
+  const handleRejectChangeRequest = async (req: ChangeRequest) => {
+    setResolvingRequestId(req.id);
+    const note = (changeAdminNotes[req.id] || '').trim();
+    try {
+      const res = await adminSheetService.rejectChangeRequest(req, note);
+      if (res.success) {
+        const wasPending = (req.status || 'PENDING').toUpperCase() === 'PENDING';
+        setRequests((prev) =>
+          prev.map((r) =>
+            r.id === req.id ? { ...r, status: 'REJECTED', admin_note: note } : r
+          )
+        );
+        if (wasPending) {
+          setStats((prev) => ({
+            ...prev,
+            pending_change_requests: Math.max(0, prev.pending_change_requests - 1),
+          }));
+        }
+        setChangeAdminNotes((prev) => {
+          const next = { ...prev };
+          delete next[req.id];
+          return next;
+        });
+        showChangeFeedback(`Rejected ${req.student_usn} (${req.field_name}) request.`);
+        refreshData();
+      } else {
+        showChangeFeedback(res.error || 'Failed to reject change request.', true);
+      }
+    } catch {
+      showChangeFeedback('Unexpected error while rejecting change request.', true);
+    } finally {
+      setResolvingRequestId(null);
+    }
+  };
+
+  // Handle Remove / Delete Change Request row
   const handleRequestDone = async (id: string) => {
     setResolvingRequestId(id);
-    // Instantly remove from local view
+    const target = requests.find((r) => r.id === id);
+    const wasPending = target ? (target.status || 'PENDING').toUpperCase() === 'PENDING' : false;
     setRequests((prev) => prev.filter((r) => r.id !== id));
-    setStats((prev) => ({
-      ...prev,
-      pending_change_requests: Math.max(0, prev.pending_change_requests - 1),
-    }));
+    if (wasPending) {
+      setStats((prev) => ({
+        ...prev,
+        pending_change_requests: Math.max(0, prev.pending_change_requests - 1),
+      }));
+    }
     try {
       await adminSheetService.deleteChangeRequest(id);
-      setChangeActionMessage('Change request resolved and removed.');
-      setTimeout(() => setChangeActionMessage(null), 3500);
+      showChangeFeedback('Change request removed from list.');
       refreshData();
     } finally {
       setResolvingRequestId(null);
+    }
+  };
+
+  const activeCurrentSemester = useMemo(() => {
+    if (typeof settings.current_semester === 'number' && settings.current_semester >= 1 && settings.current_semester <= 8) {
+      return settings.current_semester;
+    }
+    const firstSem = allStudents.find((s) => typeof s.current_semester === 'number')?.current_semester;
+    return firstSem || 3;
+  }, [settings.current_semester, allStudents]);
+
+  const activeCurrentYearLabel = useMemo(() => {
+    const yr = Math.ceil(activeCurrentSemester / 2);
+    return yr === 1 ? '1st Year' : yr === 2 ? '2nd Year' : yr === 3 ? '3rd Year' : '4th Year';
+  }, [activeCurrentSemester]);
+
+  const filteredSemesterStudents = useMemo(() => {
+    const q = semesterPickerSearch.trim().toLowerCase();
+    if (!q) return allStudents;
+    return allStudents.filter(
+      (s) =>
+        (s.name || '').toLowerCase().includes(q) ||
+        (s.usn || '').toLowerCase().includes(q) ||
+        (s.college_email || '').toLowerCase().includes(q)
+    );
+  }, [allStudents, semesterPickerSearch]);
+
+  const handleSaveCurrentSemester = async () => {
+    setIsUpdatingSemester(true);
+    setSemesterActionMsg(null);
+    try {
+      const res = await adminSheetService.setCurrentSemester(selectedSemesterDraft, semesterTargetUsn);
+      if (res.success) {
+        if (res.settings && semesterTargetUsn === 'ALL') {
+          setSettings(res.settings);
+        }
+        const yrNum = Math.ceil(res.semester / 2);
+        const yrText = yrNum === 1 ? '1st Year' : yrNum === 2 ? '2nd Year' : yrNum === 3 ? '3rd Year' : '4th Year';
+        setAllStudents((prev) =>
+          prev.map((st) =>
+            semesterTargetUsn === 'ALL' || st.usn.trim().toUpperCase() === semesterTargetUsn
+              ? { ...st, current_semester: res.semester, college_year: yrText }
+              : st
+          )
+        );
+        setSemesterActionMsg({
+          text:
+            semesterTargetUsn === 'ALL'
+              ? `Updated all students to Semester ${res.semester} (${yrText}) in Google Sheets.`
+              : `Updated ${semesterTargetUsn} to Semester ${res.semester} (${yrText}) in Google Sheets.`,
+        });
+        void profileService.fetchAllStudents(true);
+        refreshData();
+      } else {
+        setSemesterActionMsg({
+          text: res.error || 'Failed to update semester on Google Sheets.',
+          isError: true,
+        });
+      }
+    } catch {
+      setSemesterActionMsg({
+        text: 'Unexpected error updating semester in Google Sheets.',
+        isError: true,
+      });
+    } finally {
+      setIsUpdatingSemester(false);
     }
   };
 
@@ -1339,6 +1757,7 @@ export const AdminPortalPage: React.FC = () => {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   // Block / Unblock User Handlers
@@ -1367,7 +1786,7 @@ export const AdminPortalPage: React.FC = () => {
         setNewBlockStudentName('');
         setNewBlockReason('');
         setShowManualBlockRow(false);
-        showTemporaryBlockMessage(`User "${targetId}" has been blocked and saved to the blocked users tab.`);
+        showTemporaryBlockMessage(`User "${targetId}" has been blocked.`);
       } else {
         setBlockActionMessage(`Error: ${res.error || 'Failed to block user'}`);
       }
@@ -1429,7 +1848,7 @@ export const AdminPortalPage: React.FC = () => {
       if (res.success) {
         setBlockedUsers(adminSheetService.getBlockedUsers());
         setStats(adminSheetService.getAdminStats());
-        showTemporaryBlockMessage(`Unblocked "${userId}" and removed from blocked users.`);
+        showTemporaryBlockMessage(`Access restored for "${userId}".`);
       } else {
         setBlockActionMessage(`Error: ${res.error || 'Failed to unblock user'}`);
       }
@@ -1441,6 +1860,29 @@ export const AdminPortalPage: React.FC = () => {
 
 
 
+
+  const handleOpenStudentActivity = useCallback(async (student: Student) => {
+    setActivityModalStudent(student);
+    setActivityEvents([]);
+    setActivityError(null);
+    setIsLoadingActivity(true);
+    try {
+      const res = await adminSheetService.fetchStudentActivityLogs(student.usn);
+      if (res.success) {
+        setActivityEvents(res.events || []);
+      } else {
+        setActivityError(res.error || 'Unable to load activity logs.');
+      }
+    } catch {
+      setActivityError('Unable to load activity logs.');
+    } finally {
+      setIsLoadingActivity(false);
+    }
+  }, []);
+
+  const handleCloseStudentActivity = useCallback(() => {
+    setActivityModalStudent(null);
+  }, []);
 
   // Impersonate / Open Student Portal View
   const handleInspectStudent = (student: Student) => {
@@ -1508,7 +1950,7 @@ export const AdminPortalPage: React.FC = () => {
                   <p className="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2.5">
                     Sign in with your authorized Google Account
                   </p>
-                  <div ref={adminGsiButtonRef} className="flex justify-center w-full min-h-[44px]" />
+                  <div ref={adminGsiButtonRef} className="flex items-center justify-center w-full max-w-full py-1 min-h-[48px] overflow-visible" />
                   {!hasAdminGsiButton && (
                     <button
                       type="button"
@@ -1558,40 +2000,36 @@ export const AdminPortalPage: React.FC = () => {
   // ----------------------------------------------------
   return (
     <div className="min-h-screen bg-transparent text-slate-900 dark:text-slate-100 flex flex-col justify-between p-3 sm:p-6 lg:p-8 transition-colors duration-200">
-      <div className="max-w-7xl mx-auto w-full space-y-6">
+      <div className="max-w-7xl mx-auto w-full space-y-4 sm:space-y-6">
         {/* Top Header Navigation */}
-        <header className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 pb-4 border-b border-slate-200/80 dark:border-[#222228]">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-slate-900 dark:bg-[#16161B] border border-slate-800 dark:border-[#8048A8]/40 flex items-center justify-center text-[#F8D299] shadow-md flex-shrink-0">
-              <Shield className="w-5 h-5 text-[#F8D299]" />
+        <header className="flex items-center justify-between gap-2 pb-3 sm:pb-4 border-b border-slate-200/80 dark:border-[#222228]">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-slate-900 dark:bg-[#16161B] border border-slate-800 dark:border-[#8048A8]/40 flex items-center justify-center text-[#F8D299] shadow-md flex-shrink-0">
+              <Shield className="w-4 h-4 sm:w-5 sm:h-5 text-[#F8D299]" />
             </div>
-            <div>
-              <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white">
-                Admin Portal
-              </h1>
-            </div>
+            <h1 className="text-base sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white truncate">
+              Admin Portal
+            </h1>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 flex-shrink-0">
             {/* Authenticated Admin Account Pill */}
-            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-[#16161E] border border-slate-200 dark:border-[#22222C] text-xs">
+            <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-[#16161E] border border-slate-200 dark:border-[#22222C] text-xs">
               {adminUser?.picture ? (
                 <img src={adminUser.picture} alt="" className="w-4 h-4 rounded-full object-cover" />
               ) : (
                 <UserCheck className="w-3.5 h-3.5 text-emerald-500" />
               )}
-              <span className="font-mono text-slate-700 dark:text-slate-300 font-semibold text-[11px] truncate max-w-[170px] sm:max-w-none">
+              <span className="font-mono text-slate-700 dark:text-slate-300 font-semibold text-[11px] truncate max-w-[180px] lg:max-w-none">
                 {adminUser?.email || APP_CONFIG.adminEmail}
               </span>
             </div>
-
-
 
             <ThemeToggle />
 
             <button
               onClick={handleLogout}
-              className="px-3 py-1.5 rounded-lg bg-slate-200/80 dark:bg-[#1C1C24] hover:bg-rose-500 hover:text-white dark:hover:bg-rose-600 text-xs font-medium text-slate-700 dark:text-slate-300 transition-all"
+              className="px-2.5 sm:px-3 py-1.5 rounded-lg bg-slate-200/80 dark:bg-[#1C1C24] hover:bg-rose-500 hover:text-white dark:hover:bg-rose-600 text-xs font-semibold text-slate-700 dark:text-slate-300 transition-colors cursor-pointer whitespace-nowrap"
             >
               Sign Out
             </button>
@@ -1600,44 +2038,50 @@ export const AdminPortalPage: React.FC = () => {
 
         {/* Portal Lock Status Banner if locked */}
         {settings.is_locked && (
-          <div className="p-4 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/60 text-rose-900 dark:text-rose-200 flex items-start sm:items-center justify-between gap-4">
-            <div className="flex items-center gap-3 min-w-0">
-              <AlertTriangle className="w-5 h-5 text-rose-600 dark:text-rose-400 flex-shrink-0" />
-              <div className="text-xs">
-                <p className="font-bold">Student Portal Access is Currently Locked</p>
-                <p className="text-rose-700 dark:text-rose-300 truncate">
-                  Students attempting to log in see: &quot;{settings.lock_reason}&quot;
-                </p>
+          <div className="p-3.5 sm:p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/60 text-rose-900 dark:text-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-xl bg-rose-100 dark:bg-rose-900/40 flex items-center justify-center flex-shrink-0">
+                <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+              </div>
+              <div className="text-xs min-w-0 flex-1">
+                <p className="font-bold leading-snug">Student Portal Access is Currently Locked</p>
+                {settings.lock_reason && (
+                  <p className="text-[11px] text-rose-700 dark:text-rose-300 break-words mt-0.5">
+                    &quot;{settings.lock_reason}&quot;
+                  </p>
+                )}
               </div>
             </div>
             <button
+              type="button"
               onClick={() => adminSheetService.setPortalLock(false).then((s) => { setSettings(s); refreshData(); })}
-              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs whitespace-nowrap shadow-sm"
+              className="w-full sm:w-auto px-3.5 py-2 sm:py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs whitespace-nowrap shadow-xs flex items-center justify-center gap-1.5 cursor-pointer flex-shrink-0"
             >
-              Unlock Now
+              <Unlock className="w-3.5 h-3.5" />
+              <span>Unlock Now</span>
             </button>
           </div>
         )}
 
         {/* ======================================================== */}
-        {/* TOP ROW (Matches Wireframe: Total Logins | Current Students | Lock Portal | Access Any Student) */}
+        {/* TOP ROW: Total Logins | Current Students | Lock Portal | Access Any Student */}
         {/* ======================================================== */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-4 sm:gap-5">
-          {/* 1. Total Logins (Wide Box) */}
-          <div className="lg:col-span-4 bg-white/95 dark:bg-[#0A0A0E]/95 backdrop-blur-md border border-slate-200/90 dark:border-[#222228] rounded-2xl shadow-card dark:shadow-card-dark p-5 relative overflow-hidden flex flex-col justify-between group">
+        <div className="grid grid-cols-2 lg:grid-cols-12 gap-3 sm:gap-4">
+          {/* 1. Total Logins */}
+          <div className="col-span-2 lg:col-span-4 bg-white/95 dark:bg-[#0A0A0E]/95 border border-slate-200/90 dark:border-[#222228] rounded-2xl shadow-card dark:shadow-card-dark p-4 sm:p-5 relative overflow-hidden flex flex-col justify-between">
             <div className="absolute top-0 left-0 right-0 h-[2px] bg-gradient-to-r from-[#8048A8] to-[#F8D299] opacity-75" />
             <div>
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              <div className="flex items-center justify-between mb-1.5">
+                <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   Total Login Audits
                 </span>
-                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded-full border border-emerald-500/20">
+                <span className="inline-flex items-center gap-1 text-[10px] sm:text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded-full border border-emerald-500/20">
                   <Sparkles className="w-3 h-3" /> Active
                 </span>
               </div>
 
-              <div className="flex items-baseline gap-3 my-2">
-                <span className="text-3xl sm:text-4xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+              <div className="flex items-baseline gap-2.5 my-1">
+                <span className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">
                   {isRefreshing && logs.length === 0 ? (
                     <span className="inline-block animate-pulse text-slate-400">...</span>
                   ) : (
@@ -1645,12 +2089,12 @@ export const AdminPortalPage: React.FC = () => {
                   )}
                 </span>
                 <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">
-                  {isRefreshing && logs.length === 0 ? 'syncing records...' : 'recorded attempts'}
+                  {isRefreshing && logs.length === 0 ? 'loading...' : 'attempts'}
                 </span>
               </div>
             </div>
 
-            <div className="mt-4 pt-3 border-t border-slate-100 dark:border-[#1E1E26] grid grid-cols-3 gap-2 text-center text-xs">
+            <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-[#1E1E26] grid grid-cols-3 gap-2 text-center text-xs">
               <div>
                 <span className="block text-[10px] text-slate-400">Today</span>
                 <span className="font-bold text-slate-800 dark:text-slate-200">{stats.today_logins}</span>
@@ -1660,106 +2104,122 @@ export const AdminPortalPage: React.FC = () => {
                 <span className="font-bold text-emerald-600 dark:text-emerald-400">{stats.successful_logins}</span>
               </div>
               <div>
-                <span className="block text-[10px] text-rose-500 font-medium">Denied / Unknown</span>
+                <span className="block text-[10px] text-rose-500 font-medium">Denied</span>
                 <span className="font-bold text-rose-600 dark:text-rose-400">{stats.denied_logins}</span>
               </div>
             </div>
           </div>
 
           {/* 2. Current Students */}
-          <div className="lg:col-span-3 bg-white/95 dark:bg-[#0A0A0E]/95 backdrop-blur-md border border-slate-200/90 dark:border-[#222228] rounded-2xl shadow-card dark:shadow-card-dark p-5 relative overflow-hidden flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  Current Students
-                </span>
-                <Users className="w-4 h-4 text-[#8048A8] dark:text-[#D1A7FF]" />
-              </div>
-
-              <div className="flex items-baseline gap-2 my-2">
-                <span className="text-3xl sm:text-4xl font-extrabold tracking-tight text-slate-900 dark:text-white">
-                  {stats.current_students_count}
-                </span>
-                <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">
-                  enrolled
-                </span>
-              </div>
+          <div className="col-span-1 lg:col-span-2 bg-white/95 dark:bg-[#0A0A0E]/95 border border-slate-200/90 dark:border-[#222228] rounded-2xl shadow-card dark:shadow-card-dark p-4 sm:p-5 relative overflow-hidden flex flex-col justify-between">
+            <div className="flex items-center justify-between mb-1.5">
+              <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Students
+              </span>
+              <Users className="w-4 h-4 text-[#8048A8] dark:text-[#D1A7FF]" />
             </div>
 
-
+            <div className="flex items-baseline gap-1.5 my-1">
+              <span className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+                {stats.current_students_count}
+              </span>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">
+                enrolled
+              </span>
+            </div>
           </div>
 
-          {/* 3. Lock Portal Control Card */}
-          <div className={`lg:col-span-2 rounded-2xl shadow-card dark:shadow-card-dark p-5 relative overflow-hidden flex flex-col justify-between transition-all ${settings.is_locked
+          {/* 3. Current Semester Control (1-8) */}
+          <div className="col-span-1 lg:col-span-2 bg-white/95 dark:bg-[#0A0A0E]/95 border border-slate-200/90 dark:border-[#222228] rounded-2xl shadow-card dark:shadow-card-dark p-4 sm:p-5 relative overflow-hidden flex flex-col justify-between">
+            <div className="flex items-center justify-between mb-1">
+              <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 truncate">
+                Semester
+              </span>
+              <BookOpen className="w-4 h-4 text-[#8048A8] dark:text-[#D1A7FF] flex-shrink-0" />
+            </div>
+
+            <div className="flex items-baseline gap-1.5">
+              <span className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+                Sem {activeCurrentSemester}
+              </span>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 font-medium truncate">
+                {activeCurrentYearLabel}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedSemesterDraft(activeCurrentSemester);
+                setSemesterTargetUsn('ALL');
+                setSemesterPickerSearch('');
+                setSemesterActionMsg(null);
+                setShowCurrentSemesterModal(true);
+              }}
+              className="w-full mt-2 py-2 px-3 rounded-xl bg-[#8048A8] hover:bg-[#6c3990] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm transition-colors cursor-pointer"
+            >
+              <Edit2 className="w-3.5 h-3.5" />
+              <span>Change</span>
+            </button>
+          </div>
+
+          {/* 4. Lock Portal Control Card */}
+          <div className={`col-span-1 lg:col-span-2 rounded-2xl shadow-card dark:shadow-card-dark p-4 sm:p-5 relative overflow-hidden flex flex-col justify-between transition-colors ${settings.is_locked
             ? 'bg-rose-50/90 dark:bg-rose-950/20 border-2 border-rose-500/60'
             : 'bg-white/95 dark:bg-[#0A0A0E]/95 border border-slate-200/90 dark:border-[#222228]'
             }`}>
-            <div>
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  Lock Portal
-                </span>
-                {settings.is_locked ? (
-                  <Lock className="w-4 h-4 text-rose-500" />
-                ) : (
-                  <Unlock className="w-4 h-4 text-emerald-500" />
-                )}
-              </div>
-
-              <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
-                {settings.is_locked ? 'Portal is locked for students' : 'Student access permitted'}
-              </p>
-              {settings.is_locked && settings.lock_reason && (
-                <p className="text-[11px] text-rose-600 dark:text-rose-400 font-medium truncate mt-0.5" title={settings.lock_reason}>
-                  Notice: &ldquo;{settings.lock_reason}&rdquo;
-                </p>
+            <div className="flex items-center justify-between mb-1.5">
+              <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Portal Lock
+              </span>
+              {settings.is_locked ? (
+                <Lock className="w-4 h-4 text-rose-500" />
+              ) : (
+                <Unlock className="w-4 h-4 text-emerald-500" />
               )}
             </div>
 
             <button
+              type="button"
               onClick={() => {
                 setLockReasonInput(settings.lock_reason || '');
                 setShowLockConfirmModal(true);
               }}
-              className={`w-full mt-4 py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm transition-all ${settings.is_locked
+              className={`w-full mt-2 py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm transition-colors cursor-pointer ${settings.is_locked
                 ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
                 : 'bg-rose-600 hover:bg-rose-700 text-white'
                 }`}
             >
               {settings.is_locked ? (
                 <>
-                  <Unlock className="w-3.5 h-3.5" /> Unlock Portal
+                  <Unlock className="w-3.5 h-3.5" />
+                  <span>Unlock</span>
                 </>
               ) : (
                 <>
-                  <Lock className="w-3.5 h-3.5" /> Lock Portal
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>Lock</span>
                 </>
               )}
             </button>
           </div>
 
-          {/* 4. Access Any Student */}
-          <div className="lg:col-span-3 bg-white/95 dark:bg-[#0A0A0E]/95 backdrop-blur-md border border-slate-200/90 dark:border-[#222228] rounded-2xl shadow-card dark:shadow-card-dark p-5 relative overflow-hidden flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  Access Any Student
-                </span>
-                <Eye className="w-4 h-4 text-[#F8D299]" />
-              </div>
-
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-                Inspect records, semester marks, or view portal as any student
-              </p>
+          {/* 5. Access Any Student */}
+          <div className="col-span-1 lg:col-span-2 bg-white/95 dark:bg-[#0A0A0E]/95 border border-slate-200/90 dark:border-[#222228] rounded-2xl shadow-card dark:shadow-card-dark p-4 sm:p-5 relative overflow-hidden flex flex-col justify-between">
+            <div className="flex items-center justify-between mb-1.5">
+              <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 truncate">
+                Student View
+              </span>
+              <Eye className="w-4 h-4 text-[#F8D299] flex-shrink-0" />
             </div>
 
             <button
+              type="button"
               onClick={() => setShowStudentPickerModal(true)}
-              className="w-full mt-4 py-2 px-3 rounded-xl bg-slate-900 dark:bg-[#1E1E26] hover:bg-[#8048A8] text-white font-semibold text-xs flex items-center justify-center gap-2 border border-slate-800 dark:border-[#2A2A34] transition-all shadow-sm group"
+              className="w-full mt-2 py-2 px-3 rounded-xl bg-slate-900 dark:bg-[#1E1E26] hover:bg-[#8048A8] text-white font-semibold text-xs flex items-center justify-center gap-1.5 border border-slate-800 dark:border-[#2A2A34] transition-colors shadow-sm cursor-pointer"
             >
-              <Search className="w-3.5 h-3.5 text-[#F8D299]" />
-              <span>Select Student ({allStudents.length})</span>
-              <ChevronRight className="w-3.5 h-3.5 ml-auto text-slate-400 group-hover:text-white" />
+              <Search className="w-3.5 h-3.5 text-[#F8D299] flex-shrink-0" />
+              <span className="truncate">Select ({allStudents.length})</span>
             </button>
           </div>
         </div>
@@ -1767,239 +2227,454 @@ export const AdminPortalPage: React.FC = () => {
         {/* ======================================================== */}
         {/* Academic & Schedule Management Tools */}
         {/* ======================================================== */}
-        <div className="bg-white/95 dark:bg-[#0A0A0E]/95 backdrop-blur-md border border-slate-200/90 dark:border-[#222228] rounded-2xl shadow-card dark:shadow-card-dark p-5 sm:p-6 lg:p-7 relative overflow-hidden">
+        <div className="bg-white/95 dark:bg-[#0A0A0E]/95 border border-slate-200/90 dark:border-[#222228] rounded-2xl shadow-card dark:shadow-card-dark p-4 sm:p-6 relative overflow-hidden">
           <div className="absolute top-0 left-0 right-0 h-[2px] bg-gradient-to-r from-[#8048A8] via-[#F8D299] to-[#8048A8] opacity-75" />
 
           {/* Card Header */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 mb-5 border-b border-slate-200/80 dark:border-[#202028]">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-purple-50 dark:bg-[#1A1626] border border-purple-200/60 dark:border-purple-800/40 text-[#8048A8] dark:text-[#D1A7FF] flex items-center justify-center font-bold">
-                <Calendar className="w-5 h-5 text-[#8048A8] dark:text-[#D1A7FF]" />
+          <div className="flex items-center justify-between gap-2 pb-3 sm:pb-4 mb-4 border-b border-slate-200/80 dark:border-[#202028]">
+            <div className="flex items-center gap-2.5 sm:gap-3">
+              <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-purple-50 dark:bg-[#1A1626] border border-purple-200/60 dark:border-purple-800/40 text-[#8048A8] dark:text-[#D1A7FF] flex items-center justify-center flex-shrink-0">
+                <Calendar className="w-4 h-4 sm:w-5 sm:h-5 text-[#8048A8] dark:text-[#D1A7FF]" />
               </div>
-              <div>
-                <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                  <span>Academic &amp; Schedule Management</span>
-                </h2>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Administrative control center to manage timetables, exams, semester files, notices, change requests, and student access
-                </p>
+              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                Management Tools
+              </h2>
+            </div>
+            <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-[#1A1A24] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-[#2A2A36]">
+              17 Tools
+            </span>
+          </div>
+
+          {/* 15 Primary Tool Cards (5 even rows of 3 on desktop) */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
+            {/* 1. Class Timetable */}
+            <div className="min-w-0 rounded-2xl border border-slate-200/90 dark:border-[#22222E] bg-white dark:bg-[#111116] p-4 flex flex-col justify-between gap-3.5 shadow-xs hover:border-[#8048A8]/50 transition-colors">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-6 h-6 rounded-lg bg-[#8048A8] text-white flex items-center justify-center text-[11px] font-black flex-shrink-0">
+                    1
+                  </span>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                    Class Timetable
+                  </h3>
+                </div>
+                <Clock className="w-4 h-4 text-[#8048A8] dark:text-[#D1A7FF] flex-shrink-0" />
               </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditorSemester(activeCurrentSemester);
+                  setShowTimetableEditorModal(true);
+                }}
+                className="w-full py-2.5 px-3 rounded-xl bg-[#8048A8] hover:bg-[#6c3990] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+              >
+                <Clock className="w-3.5 h-3.5" />
+                <span>Manage Timetable</span>
+              </button>
             </div>
 
-            <div className="flex items-center gap-2">
+            {/* 2. Classes Status & Random Holiday Override */}
+            <div className="min-w-0 rounded-2xl border border-slate-200/90 dark:border-[#22222E] bg-white dark:bg-[#111116] p-4 flex flex-col justify-between gap-3.5 shadow-xs hover:border-[#8048A8]/50 transition-colors">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-6 h-6 rounded-lg bg-[#8048A8] text-white flex items-center justify-center text-[11px] font-black flex-shrink-0">
+                    2
+                  </span>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                    Classes Status
+                  </h3>
+                </div>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-100/80 dark:bg-purple-950/40 text-[#8048A8] dark:text-[#D1A7FF] border border-purple-200 dark:border-purple-800/40 whitespace-nowrap flex-shrink-0">
+                  {activeScheduleMode === 'holiday'
+                    ? 'Holiday'
+                    : activeScheduleMode === 'break'
+                    ? 'Sem Break'
+                    : 'Auto'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowScheduleStatusModal(true)}
+                className="w-full py-2.5 px-3 rounded-xl bg-[#8048A8] hover:bg-[#6e3796] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+              >
+                <CalendarOff className="w-3.5 h-3.5" />
+                <span>Manage Classes</span>
+              </button>
+            </div>
+
+            {/* 3. Exam Schedule */}
+            <div className="min-w-0 rounded-2xl border border-slate-200/90 dark:border-[#22222E] bg-white dark:bg-[#111116] p-4 flex flex-col justify-between gap-3.5 shadow-xs hover:border-[#8048A8]/50 transition-colors">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-6 h-6 rounded-lg bg-[#8048A8] text-white flex items-center justify-center text-[11px] font-black flex-shrink-0">
+                    3
+                  </span>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                    Exam Schedule
+                  </h3>
+                </div>
+                <CalendarDays className="w-4 h-4 text-[#8048A8] dark:text-[#D1A7FF] flex-shrink-0" />
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowExamDatesManagerModal(true)}
+                className="w-full py-2.5 px-3 rounded-xl bg-[#8048A8] hover:bg-[#6e3796] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+              >
+                <CalendarDays className="w-3.5 h-3.5" />
+                <span>Manage Exam Dates</span>
+              </button>
+            </div>
+
+            {/* 4. Exam Seating */}
+            <div className="min-w-0 rounded-2xl border border-slate-200/90 dark:border-[#22222E] bg-white dark:bg-[#111116] p-4 flex flex-col justify-between gap-3.5 shadow-xs hover:border-[#8048A8]/50 transition-colors">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-6 h-6 rounded-lg bg-[#8048A8] text-white flex items-center justify-center text-[11px] font-black flex-shrink-0">
+                    4
+                  </span>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                    Exam Seating
+                  </h3>
+                </div>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-100/80 dark:bg-purple-950/40 text-[#8048A8] dark:text-[#D1A7FF] border border-purple-200 dark:border-purple-800/40 whitespace-nowrap flex-shrink-0">
+                  PDF / Excel
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSeatingModal(true)}
+                className="w-full py-2.5 px-3 rounded-xl bg-[#8048A8] hover:bg-[#6e3796] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+              >
+                <Armchair className="w-3.5 h-3.5" />
+                <span>Upload Seating</span>
+              </button>
+            </div>
+
+            {/* 5. Assignments & Deadlines (Sem 1-8 Tabs) */}
+            <div className="min-w-0 rounded-2xl border border-slate-200/90 dark:border-[#22222E] bg-white dark:bg-[#111116] p-4 flex flex-col justify-between gap-3.5 shadow-xs hover:border-[#8048A8]/50 transition-colors">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-6 h-6 rounded-lg bg-[#8048A8] text-white flex items-center justify-center text-[11px] font-black flex-shrink-0">
+                    5
+                  </span>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                    Assignments &amp; Deadlines
+                  </h3>
+                </div>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-100/80 dark:bg-purple-950/40 text-[#8048A8] dark:text-[#D1A7FF] border border-purple-200 dark:border-purple-800/40 whitespace-nowrap flex-shrink-0">
+                  Sem 1–8
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAssignmentsModal(true)}
+                className="w-full py-2.5 px-3 rounded-xl bg-[#8048A8] hover:bg-[#6e3796] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+              >
+                <ClipboardList className="w-3.5 h-3.5" />
+                <span>Manage Assignments</span>
+              </button>
+            </div>
+
+            {/* 6. Academic Calendar (Sem 1-8 Tabs) */}
+            <div className="min-w-0 rounded-2xl border border-slate-200/90 dark:border-[#22222E] bg-white dark:bg-[#111116] p-4 flex flex-col justify-between gap-3.5 shadow-xs hover:border-[#8048A8]/50 transition-colors">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-6 h-6 rounded-lg bg-[#8048A8] text-white flex items-center justify-center text-[11px] font-black flex-shrink-0">
+                    6
+                  </span>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                    Academic Calendar
+                  </h3>
+                </div>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-100/80 dark:bg-purple-950/40 text-[#8048A8] dark:text-[#D1A7FF] border border-purple-200 dark:border-purple-800/40 whitespace-nowrap flex-shrink-0">
+                  Sem 1–8
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAcademicCalendarModal(true)}
+                className="w-full py-2.5 px-3 rounded-xl bg-[#8048A8] hover:bg-[#6e3796] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+              >
+                <CalendarRange className="w-3.5 h-3.5" />
+                <span>Manage Calendar</span>
+              </button>
+            </div>
+
+            {/* 7. Notices & Docs */}
+            <div className="min-w-0 rounded-2xl border border-slate-200/90 dark:border-[#22222E] bg-white dark:bg-[#111116] p-4 flex flex-col justify-between gap-3.5 shadow-xs hover:border-[#8048A8]/50 transition-colors">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-6 h-6 rounded-lg bg-[#8048A8] text-white flex items-center justify-center text-[11px] font-black flex-shrink-0">
+                    7
+                  </span>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                    Notices &amp; Docs
+                  </h3>
+                </div>
+                <Bell className="w-4 h-4 text-[#8048A8] dark:text-[#D1A7FF] flex-shrink-0" />
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowNoticesManagerModal(true)}
+                className="w-full py-2.5 px-3 rounded-xl bg-[#8048A8] hover:bg-[#6e3796] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+              >
+                <Bell className="w-3.5 h-3.5" />
+                <span>Manage Notices</span>
+              </button>
+            </div>
+
+            {/* 8. Notifications & Live Alerts */}
+            <div className="min-w-0 rounded-2xl border border-slate-200/90 dark:border-[#22222E] bg-white dark:bg-[#111116] p-4 flex flex-col justify-between gap-3.5 shadow-xs hover:border-[#8048A8]/50 transition-colors">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-6 h-6 rounded-lg bg-[#8048A8] text-white flex items-center justify-center text-[11px] font-black flex-shrink-0">
+                    8
+                  </span>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                    Live Notifications
+                  </h3>
+                </div>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-100/80 dark:bg-purple-950/40 text-[#8048A8] dark:text-[#D1A7FF] border border-purple-200 dark:border-purple-800/40 whitespace-nowrap flex-shrink-0">
+                  {notificationsCount} Active
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowNotificationsModal(true)}
+                className="w-full py-2.5 px-3 rounded-xl bg-[#8048A8] hover:bg-[#6e3796] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+              >
+                <Megaphone className="w-3.5 h-3.5" />
+                <span>Manage Alerts</span>
+              </button>
+            </div>
+
+            {/* 9. Semester Files */}
+            <div className="min-w-0 rounded-2xl border border-slate-200/90 dark:border-[#22222E] bg-white dark:bg-[#111116] p-4 flex flex-col justify-between gap-3.5 shadow-xs hover:border-[#8048A8]/50 transition-colors">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-6 h-6 rounded-lg bg-[#8048A8] text-white flex items-center justify-center text-[11px] font-black flex-shrink-0">
+                    9
+                  </span>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                    Semester Files
+                  </h3>
+                </div>
+                <FolderUp className="w-4 h-4 text-[#8048A8] dark:text-[#D1A7FF] flex-shrink-0" />
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSemDataUploadSemester(activeCurrentSemester);
+                  setShowSemesterDataUploadModal(true);
+                }}
+                className="w-full py-2.5 px-3 rounded-xl bg-[#8048A8] hover:bg-[#6e3796] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>Manage Files</span>
+              </button>
+            </div>
+
+            {/* 10. Events & Competitions */}
+            <div className="min-w-0 rounded-2xl border border-slate-200/90 dark:border-[#22222E] bg-white dark:bg-[#111116] p-4 flex flex-col justify-between gap-3.5 shadow-xs hover:border-[#8048A8]/50 transition-colors">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-6 h-6 rounded-lg bg-[#8048A8] text-white flex items-center justify-center text-[11px] font-black flex-shrink-0">
+                    10
+                  </span>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                    Events &amp; Competitions
+                  </h3>
+                </div>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-100/80 dark:bg-purple-950/40 text-[#8048A8] dark:text-[#D1A7FF] border border-purple-200 dark:border-purple-800/40 whitespace-nowrap flex-shrink-0">
+                  Sheet
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowEventsModal(true)}
+                className="w-full py-2.5 px-3 rounded-xl bg-[#8048A8] hover:bg-[#6e3796] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+              >
+                <Trophy className="w-3.5 h-3.5" />
+                <span>Manage Events</span>
+              </button>
+            </div>
+
+            {/* 11. Faculty Directory (Sem 1-8 Tabs) */}
+            <div className="min-w-0 rounded-2xl border border-slate-200/90 dark:border-[#22222E] bg-white dark:bg-[#111116] p-4 flex flex-col justify-between gap-3.5 shadow-xs hover:border-[#8048A8]/50 transition-colors">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-6 h-6 rounded-lg bg-[#8048A8] text-white flex items-center justify-center text-[11px] font-black flex-shrink-0">
+                    11
+                  </span>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                    Faculty Directory
+                  </h3>
+                </div>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-100/80 dark:bg-purple-950/40 text-[#8048A8] dark:text-[#D1A7FF] border border-purple-200 dark:border-purple-800/40 whitespace-nowrap flex-shrink-0">
+                  Sem 1–8
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowFacultyDirectoryModal(true)}
+                className="w-full py-2.5 px-3 rounded-xl bg-[#8048A8] hover:bg-[#6e3796] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+              >
+                <UserCheck className="w-3.5 h-3.5" />
+                <span>Manage Faculty</span>
+              </button>
+            </div>
+
+            {/* 12. Change Requests */}
+            <div className="min-w-0 rounded-2xl border border-slate-200/90 dark:border-[#22222E] bg-white dark:bg-[#111116] p-4 flex flex-col justify-between gap-3.5 shadow-xs hover:border-[#8048A8]/50 transition-colors">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-6 h-6 rounded-lg bg-[#8048A8] text-white flex items-center justify-center text-[11px] font-black flex-shrink-0">
+                    12
+                  </span>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                    Change Requests
+                  </h3>
+                </div>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-100/80 dark:bg-purple-950/40 text-[#8048A8] dark:text-[#D1A7FF] border border-purple-200 dark:border-purple-800/40 whitespace-nowrap flex-shrink-0">
+                  {pendingRequestsCount > 0 ? `${pendingRequestsCount} Pending` : '0 Pending'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowChangeRequestsModal(true)}
+                className="w-full py-2.5 px-3 rounded-xl bg-[#8048A8] hover:bg-[#6e3796] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+              >
+                <UserCheck className="w-3.5 h-3.5" />
+                <span>Review Requests</span>
+              </button>
+            </div>
+
+            {/* 13. Block User */}
+            <div className="min-w-0 rounded-2xl border border-slate-200/90 dark:border-[#22222E] bg-white dark:bg-[#111116] p-4 flex flex-col justify-between gap-3.5 shadow-xs hover:border-[#8048A8]/50 transition-colors">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-6 h-6 rounded-lg bg-[#8048A8] text-white flex items-center justify-center text-[11px] font-black flex-shrink-0">
+                    13
+                  </span>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                    Block User
+                  </h3>
+                </div>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-100/80 dark:bg-purple-950/40 text-[#8048A8] dark:text-[#D1A7FF] border border-purple-200 dark:border-purple-800/40 whitespace-nowrap flex-shrink-0">
+                  {blockedUsers.length} Blocked
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowBlockedUsersModal(true)}
+                className="w-full py-2.5 px-3 rounded-xl bg-[#8048A8] hover:bg-[#6e3796] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+              >
+                <UserX className="w-3.5 h-3.5" />
+                <span>Manage Users</span>
+              </button>
+            </div>
+
+            {/* 14. Portal Sections Control */}
+            <div className="min-w-0 rounded-2xl border border-slate-200/90 dark:border-[#22222E] bg-white dark:bg-[#111116] p-4 flex flex-col justify-between gap-3.5 shadow-xs hover:border-[#8048A8]/50 transition-colors">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-6 h-6 rounded-lg bg-[#8048A8] text-white flex items-center justify-center text-[11px] font-black flex-shrink-0">
+                    14
+                  </span>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                    Portal Sections
+                  </h3>
+                </div>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-100/80 dark:bg-purple-950/40 text-[#8048A8] dark:text-[#D1A7FF] border border-purple-200 dark:border-purple-800/40 whitespace-nowrap flex-shrink-0">
+                  {enabledSectionsCount} Active
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPortalSectionsModal(true)}
+                className="w-full py-2.5 px-3 rounded-xl bg-[#8048A8] hover:bg-[#6e3796] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+              >
+                <Sliders className="w-3.5 h-3.5" />
+                <span>Manage Sections</span>
+              </button>
+            </div>
+
+            {/* 15. Attendance Database Switcher (3 Schemes) */}
+            <div className="min-w-0 rounded-2xl border border-slate-200/90 dark:border-[#22222E] bg-white dark:bg-[#111116] p-4 flex flex-col justify-between gap-3.5 shadow-xs hover:border-[#8048A8]/50 transition-colors">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-6 h-6 rounded-lg bg-[#8048A8] text-white flex items-center justify-center text-[11px] font-black flex-shrink-0">
+                    15
+                  </span>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                    Attendance DB
+                  </h3>
+                </div>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-100/80 dark:bg-purple-950/40 text-[#8048A8] dark:text-[#D1A7FF] border border-purple-200 dark:border-purple-800/40 whitespace-nowrap flex-shrink-0">
+                  {ATTENDANCE_SCHEME_OPTIONS.find((o) => o.mode === activeAttendanceMode)?.shortLabel || 'Sheet 1'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAttendanceDbModal(true)}
+                className="w-full py-2.5 px-3 rounded-xl bg-[#8048A8] hover:bg-[#6e3796] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+              >
+                <Database className="w-3.5 h-3.5" />
+                <span>Switch Sheet</span>
+              </button>
             </div>
           </div>
 
-          {/* 6 Management Tools: 1. Timetable | 2. Exam Dates | 3. Semester Files | 4. Notices | 5. Change Details | 6. Block / Unblock */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 lg:gap-6">
-            {/* 1. Class Timetable */}
-            <div className="rounded-2xl border border-slate-200/90 dark:border-[#22222E] bg-white dark:bg-[#111116] p-5 sm:p-6 flex flex-col justify-between shadow-xs hover:shadow-md hover:border-[#8048A8]/50 dark:hover:border-[#8048A8]/50 hover:-translate-y-0.5 transition-all duration-200 group">
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-3.5">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <span className="w-7 h-7 rounded-xl bg-[#8048A8] text-white flex items-center justify-center text-xs font-black shadow-xs flex-shrink-0">
-                      1
-                    </span>
-                    <h3 className="text-sm sm:text-[15px] font-bold text-slate-900 dark:text-white flex items-center gap-1.5 truncate">
-                      <Clock className="w-4 h-4 text-[#8048A8] dark:text-[#D1A7FF] flex-shrink-0" />
-                      <span className="truncate">Class Timetable</span>
-                    </h3>
-                  </div>
-                  <span className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-purple-100/70 dark:bg-purple-950/40 text-[#8048A8] dark:text-[#D1A7FF] border border-purple-200 dark:border-purple-800/40 whitespace-nowrap flex-shrink-0">
-                    Weekly (Mon–Sat)
+          {/* Balanced 2-column Diagnostics & Statistics Row */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4 mt-3 sm:mt-4">
+            {/* 16. System Health & Sheet Connectivity Checker */}
+            <div className="min-w-0 rounded-2xl border border-slate-200/90 dark:border-[#22222E] bg-white dark:bg-[#111116] p-4 flex flex-col justify-between gap-3.5 shadow-xs hover:border-[#8048A8]/50 transition-colors">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-6 h-6 rounded-lg bg-[#8048A8] text-white flex items-center justify-center text-[11px] font-black flex-shrink-0">
+                    16
                   </span>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                    System Health
+                  </h3>
                 </div>
-
-                <p className="text-xs sm:text-[13px] text-slate-600 dark:text-slate-400 leading-relaxed mb-5 min-h-[42px] flex items-center">
-                  Modify class periods, subjects, faculties, timings, and lab venues across Semesters 1, 2, and 3.
-                </p>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-100/80 dark:bg-purple-950/40 text-[#8048A8] dark:text-[#D1A7FF] border border-purple-200 dark:border-purple-800/40 whitespace-nowrap flex-shrink-0">
+                  Diagnostics
+                </span>
               </div>
-
-              <div className="pt-4 border-t border-slate-100 dark:border-[#1E1E28]">
-                <button
-                  type="button"
-                  onClick={() => setShowTimetableEditorModal(true)}
-                  className="w-full py-2.5 sm:py-3 px-4 rounded-xl bg-[#8048A8] hover:bg-[#6c3990] active:scale-[0.98] text-white font-bold text-xs sm:text-[13px] flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer"
-                >
-                  <Clock className="w-3.5 h-3.5" />
-                  <span>Manage Timetable</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => setShowSystemHealthModal(true)}
+                className="w-full py-2.5 px-3 rounded-xl bg-[#8048A8] hover:bg-[#6e3796] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+              >
+                <Activity className="w-3.5 h-3.5" />
+                <span>Check Connectivity</span>
+              </button>
             </div>
 
-            {/* 2. Exam Schedule */}
-            <div className="rounded-2xl border border-slate-200/90 dark:border-[#22222E] bg-white dark:bg-[#111116] p-5 sm:p-6 flex flex-col justify-between shadow-xs hover:shadow-md hover:border-amber-500/50 dark:hover:border-amber-500/50 hover:-translate-y-0.5 transition-all duration-200 group">
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-3.5">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <span className="w-7 h-7 rounded-xl bg-amber-500 text-slate-950 flex items-center justify-center text-xs font-black shadow-xs flex-shrink-0">
-                      2
-                    </span>
-                    <h3 className="text-sm sm:text-[15px] font-bold text-slate-900 dark:text-white flex items-center gap-1.5 truncate">
-                      <CalendarDays className="w-4 h-4 text-amber-500 flex-shrink-0" />
-                      <span className="truncate">Exam Schedule</span>
-                    </h3>
-                  </div>
-                  <span className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-amber-100/70 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/40 whitespace-nowrap flex-shrink-0">
-                    CAE-1 • CAE-2 • Unit Test • ESE
+            {/* 17. Portal Usage & Activity Statistics */}
+            <div className="min-w-0 rounded-2xl border border-slate-200/90 dark:border-[#22222E] bg-white dark:bg-[#111116] p-4 flex flex-col justify-between gap-3.5 shadow-xs hover:border-[#8048A8]/50 transition-colors">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-6 h-6 rounded-lg bg-[#8048A8] text-white flex items-center justify-center text-[11px] font-black flex-shrink-0">
+                    17
                   </span>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                    Portal Statistics
+                  </h3>
                 </div>
-
-                <p className="text-xs sm:text-[13px] text-slate-600 dark:text-slate-400 leading-relaxed mb-5 min-h-[42px] flex items-center">
-                  Publish examination schedules, session timings, subject codes, and hall seating venues.
-                </p>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-100/80 dark:bg-purple-950/40 text-[#8048A8] dark:text-[#D1A7FF] border border-purple-200 dark:border-purple-800/40 whitespace-nowrap flex-shrink-0">
+                  Analytics
+                </span>
               </div>
-
-              <div className="pt-4 border-t border-slate-100 dark:border-[#1E1E28]">
-                <button
-                  type="button"
-                  onClick={() => setShowExamDatesManagerModal(true)}
-                  className="w-full py-2.5 sm:py-3 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 active:scale-[0.98] text-slate-950 font-bold text-xs sm:text-[13px] flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer"
-                >
-                  <CalendarDays className="w-3.5 h-3.5" />
-                  <span>Manage Exam Dates</span>
-                </button>
-              </div>
-            </div>
-
-            {/* 3. Semester Files */}
-            <div className="rounded-2xl border border-slate-200/90 dark:border-[#22222E] bg-white dark:bg-[#111116] p-5 sm:p-6 flex flex-col justify-between shadow-xs hover:shadow-md hover:border-cyan-500/50 dark:hover:border-cyan-500/50 hover:-translate-y-0.5 transition-all duration-200 group">
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-3.5">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <span className="w-7 h-7 rounded-xl bg-cyan-600 text-white flex items-center justify-center text-xs font-black shadow-xs flex-shrink-0">
-                      3
-                    </span>
-                    <h3 className="text-sm sm:text-[15px] font-bold text-slate-900 dark:text-white flex items-center gap-1.5 truncate">
-                      <FolderUp className="w-4 h-4 text-cyan-500 flex-shrink-0" />
-                      <span className="truncate">Semester Files</span>
-                    </h3>
-                  </div>
-                  <span className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-cyan-100/70 dark:bg-cyan-950/40 text-cyan-700 dark:text-cyan-300 border border-cyan-200 dark:border-cyan-800/40 whitespace-nowrap flex-shrink-0">
-                    Sem 1 • 2 • 3
-                  </span>
-                </div>
-
-                <p className="text-xs sm:text-[13px] text-slate-600 dark:text-slate-400 leading-relaxed mb-5 min-h-[42px] flex items-center">
-                  Upload and organize study materials, notes, lab manuals, and syllabus for students.
-                </p>
-              </div>
-
-              <div className="pt-4 border-t border-slate-100 dark:border-[#1E1E28]">
-                <button
-                  type="button"
-                  onClick={() => setShowSemesterDataUploadModal(true)}
-                  className="w-full py-2.5 sm:py-3 px-4 rounded-xl bg-cyan-600 hover:bg-cyan-700 active:scale-[0.98] text-white font-bold text-xs sm:text-[13px] flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer"
-                >
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>Manage Semester Files</span>
-                </button>
-              </div>
-            </div>
-
-            {/* 4. Circulars & Notices */}
-            <div className="rounded-2xl border border-slate-200/90 dark:border-[#22222E] bg-white dark:bg-[#111116] p-5 sm:p-6 flex flex-col justify-between shadow-xs hover:shadow-md hover:border-blue-500/50 dark:hover:border-blue-500/50 hover:-translate-y-0.5 transition-all duration-200 group">
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-3.5">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <span className="w-7 h-7 rounded-xl bg-blue-600 text-white flex items-center justify-center text-xs font-black shadow-xs flex-shrink-0">
-                      4
-                    </span>
-                    <h3 className="text-sm sm:text-[15px] font-bold text-slate-900 dark:text-white flex items-center gap-1.5 truncate">
-                      <Bell className="w-4 h-4 text-blue-500 flex-shrink-0" />
-                      <span className="truncate">Notices &amp; Docs</span>
-                    </h3>
-                  </div>
-                  <span className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-blue-100/70 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800/40 whitespace-nowrap flex-shrink-0">
-                    Circulars &amp; Docs
-                  </span>
-                </div>
-
-                <p className="text-xs sm:text-[13px] text-slate-600 dark:text-slate-400 leading-relaxed mb-5 min-h-[42px] flex items-center">
-                  Publish announcements, circulars, and document attachments for student access.
-                </p>
-              </div>
-
-              <div className="pt-4 border-t border-slate-100 dark:border-[#1E1E28]">
-                <button
-                  type="button"
-                  onClick={() => setShowNoticesManagerModal(true)}
-                  className="w-full py-2.5 sm:py-3 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-[0.98] text-white font-bold text-xs sm:text-[13px] flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer"
-                >
-                  <Bell className="w-3.5 h-3.5" />
-                  <span>Manage Notices</span>
-                </button>
-              </div>
-            </div>
-
-            {/* 5. Change Details */}
-            <div className="rounded-2xl border border-slate-200/90 dark:border-[#22222E] bg-white dark:bg-[#111116] p-5 sm:p-6 flex flex-col justify-between shadow-xs hover:shadow-md hover:border-emerald-500/50 dark:hover:border-emerald-500/50 hover:-translate-y-0.5 transition-all duration-200 group">
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-3.5">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <span className="w-7 h-7 rounded-xl bg-emerald-600 text-white flex items-center justify-center text-xs font-black shadow-xs flex-shrink-0">
-                      5
-                    </span>
-                    <h3 className="text-sm sm:text-[15px] font-bold text-slate-900 dark:text-white flex items-center gap-1.5 truncate">
-                      <UserCheck className="w-4 h-4 text-emerald-500 flex-shrink-0" />
-                      <span className="truncate">Change Details</span>
-                    </h3>
-                  </div>
-                  <span className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-emerald-100/70 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/40 whitespace-nowrap flex-shrink-0">
-                    {requests.length > 0 ? `${requests.length} Active` : 'All Resolved'}
-                  </span>
-                </div>
-
-                <p className="text-xs sm:text-[13px] text-slate-600 dark:text-slate-400 leading-relaxed mb-5 min-h-[42px] flex items-center">
-                  Review student submissions for profile details, contact updates, and record corrections.
-                </p>
-              </div>
-
-              <div className="pt-4 border-t border-slate-100 dark:border-[#1E1E28]">
-                <button
-                  type="button"
-                  onClick={() => setShowChangeRequestsModal(true)}
-                  className="w-full py-2.5 sm:py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white font-bold text-xs sm:text-[13px] flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer"
-                >
-                  <UserCheck className="w-3.5 h-3.5" />
-                  <span>Review Change Requests</span>
-                </button>
-              </div>
-            </div>
-
-            {/* 6. Block User (blockuser) */}
-            <div className="rounded-2xl border border-slate-200/90 dark:border-[#22222E] bg-white dark:bg-[#111116] p-5 sm:p-6 flex flex-col justify-between shadow-xs hover:shadow-md hover:border-rose-500/50 dark:hover:border-rose-500/50 hover:-translate-y-0.5 transition-all duration-200 group">
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-3.5">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <span className="w-7 h-7 rounded-xl bg-rose-600 text-white flex items-center justify-center text-xs font-black shadow-xs flex-shrink-0">
-                      6
-                    </span>
-                    <h3 className="text-sm sm:text-[15px] font-bold text-slate-900 dark:text-white flex items-center gap-1.5 truncate">
-                      <UserX className="w-4 h-4 text-rose-500 flex-shrink-0" />
-                      <span className="truncate">Block User</span>
-                    </h3>
-                  </div>
-                  <span className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-rose-100/70 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/40 whitespace-nowrap flex-shrink-0">
-                    {blockedUsers.length} Blocked
-                  </span>
-                </div>
-
-                <p className="text-xs sm:text-[13px] text-slate-600 dark:text-slate-400 leading-relaxed mb-5 min-h-[42px] flex items-center">
-                  View all users to block or unblock portal access, stored in the blocked users sheet tab.
-                </p>
-              </div>
-
-              <div className="pt-4 border-t border-slate-100 dark:border-[#1E1E28]">
-                <button
-                  type="button"
-                  onClick={() => setShowBlockedUsersModal(true)}
-                  className="w-full py-2.5 sm:py-3 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 active:scale-[0.98] text-white font-bold text-xs sm:text-[13px] flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer"
-                >
-                  <UserX className="w-3.5 h-3.5" />
-                  <span>Manage Block User</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => setShowAnalyticsModal(true)}
+                className="w-full py-2.5 px-3 rounded-xl bg-[#8048A8] hover:bg-[#6e3796] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+              >
+                <BarChart3 className="w-3.5 h-3.5" />
+                <span>View Statistics</span>
+              </button>
             </div>
           </div>
         </div>
@@ -2007,26 +2682,23 @@ export const AdminPortalPage: React.FC = () => {
         {/* ======================================================== */}
         {/* BOTTOM ROW: System Login Audit History */}
         {/* ======================================================== */}
-        <div className="w-full bg-white/95 dark:bg-[#0A0A0E]/95 backdrop-blur-md border border-slate-200/90 dark:border-[#222228] rounded-2xl shadow-card dark:shadow-card-dark p-5 flex flex-col">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-slate-200/80 dark:border-[#222228] mb-4">
-              <div>
-                <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                  <span>Login Audit History</span>
-                  <span className="text-xs font-normal text-slate-400">({filteredLogs.length})</span>
+        <div className="w-full bg-white/95 dark:bg-[#0A0A0E]/95 border border-slate-200/90 dark:border-[#222228] rounded-2xl shadow-card dark:shadow-card-dark p-4 sm:p-5 flex flex-col">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-3 border-b border-slate-200/80 dark:border-[#222228] mb-3.5">
+              <div className="flex items-center gap-2">
+                <span className="inline-block w-2 h-2 rounded-full bg-emerald-500 animate-pulse flex-shrink-0" />
+                <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                  Login Audit History
                 </h2>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5 mt-0.5">
-                  <span className="inline-block w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                  <span>System Audit &bull; Successful, denied & unknown login attempts</span>
-                </p>
+                <span className="text-xs font-medium text-slate-400">({filteredLogs.length})</span>
               </div>
 
               {/* Status Filter Tabs (ALL / SUCCESS / DENIED) */}
-              <div className="flex items-center gap-1 bg-slate-100 dark:bg-[#16161D] p-0.5 rounded-lg border border-slate-200 dark:border-[#262630]">
+              <div className="flex items-center gap-1 bg-slate-100 dark:bg-[#16161D] p-1 rounded-xl border border-slate-200 dark:border-[#262630] self-start sm:self-auto overflow-x-auto max-w-full">
                 {(['ALL', 'SUCCESS', 'DENIED'] as const).map((st) => (
                   <button
                     key={st}
                     onClick={() => setLogStatusFilter(st)}
-                    className={`px-2.5 py-1 rounded-md text-[10px] font-semibold transition-all cursor-pointer ${logStatusFilter === st
+                    className={`px-2.5 py-1 rounded-lg text-[10px] sm:text-[11px] font-semibold transition-all cursor-pointer whitespace-nowrap ${logStatusFilter === st
                       ? 'bg-white dark:bg-[#22222C] text-slate-900 dark:text-white shadow-xs'
                       : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
                       }`}
@@ -2034,7 +2706,7 @@ export const AdminPortalPage: React.FC = () => {
                     {st === 'ALL'
                       ? `All (${logs.length})`
                       : st === 'SUCCESS'
-                        ? `Successful (${stats.successful_logins})`
+                        ? `Success (${stats.successful_logins})`
                         : `Denied (${stats.denied_logins})`}
                   </button>
                 ))}
@@ -2100,14 +2772,14 @@ export const AdminPortalPage: React.FC = () => {
                         </div>
                       </td>
                     </tr>
-                  ) : filteredLogs.length === 0 ? (
+                  ) : visibleLogs.length === 0 ? (
                     <tr>
                       <td colSpan={5} className="py-10 text-center text-slate-400 text-xs">
                         No login entries matched your filter.
                       </td>
                     </tr>
                   ) : (
-                    filteredLogs.map((log) => {
+                    visibleLogs.map((log) => {
                       const isUnknown = log.student_name === 'Unknown User';
                       const isBlocked = log.status === 'BLOCKED';
 
@@ -2177,6 +2849,49 @@ export const AdminPortalPage: React.FC = () => {
                 </tbody>
               </table>
             </div>
+
+            {filteredLogs.length > LOGS_PAGE_SIZE && (
+              <div className="mt-2.5 pt-2.5 border-t border-slate-100 dark:border-[#1E1E26] flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Showing <span className="font-semibold text-slate-700 dark:text-slate-200">{visibleLogs.length}</span> of{' '}
+                  <span className="font-semibold text-slate-700 dark:text-slate-200">{filteredLogs.length}</span> logs
+                </span>
+
+                <div className="flex items-center gap-1.5">
+                  {visibleLogs.length < filteredLogs.length ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setVisibleLogsCount((prev) => prev + LOGS_PAGE_SIZE)}
+                        className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#2A2A34] bg-white dark:bg-[#16161D] hover:bg-slate-50 dark:hover:bg-[#1E1E26] text-slate-700 dark:text-slate-300 text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
+                      >
+                        <ChevronDown className="w-3.5 h-3.5 text-[#8048A8] dark:text-[#D1A7FF]" />
+                        <span>
+                          Show +{Math.min(LOGS_PAGE_SIZE, filteredLogs.length - visibleLogs.length)} more
+                        </span>
+                      </button>
+                      {filteredLogs.length <= 1000 && (
+                        <button
+                          type="button"
+                          onClick={() => setVisibleLogsCount(filteredLogs.length)}
+                          className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#2A2A34] bg-slate-50 dark:bg-[#14141B] hover:bg-slate-100 dark:hover:bg-[#1E1E26] text-slate-600 dark:text-slate-300 text-[11px] font-semibold transition-colors cursor-pointer"
+                        >
+                          Show all ({filteredLogs.length})
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setVisibleLogsCount(LOGS_PAGE_SIZE)}
+                      className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#2A2A34] bg-slate-50 dark:bg-[#14141B] hover:bg-slate-100 dark:hover:bg-[#1E1E26] text-slate-600 dark:text-slate-300 text-[11px] font-semibold transition-colors cursor-pointer"
+                    >
+                      Show latest {LOGS_PAGE_SIZE}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
@@ -2184,76 +2899,165 @@ export const AdminPortalPage: React.FC = () => {
       {/* MODAL 1: Access Any Student (Searchable Picker) */}
       {/* ======================================================== */}
       {showStudentPickerModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-black/60 backdrop-blur-sm animate-fade-in">
-          <div className="w-full max-w-xl bg-white dark:bg-[#0E0E14] border border-slate-200 dark:border-[#262632] rounded-2xl shadow-2xl p-5 space-y-4 max-h-[85vh] flex flex-col">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-[#222228]">
-              <div className="flex items-center gap-2">
-                <Users className="w-5 h-5 text-[#8048A8]" />
-                <h3 className="font-bold text-base text-slate-900 dark:text-white">
-                  Access Any Student Record
-                </h3>
+        <div
+          className={`fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 ${
+            activityModalStudent ? 'bg-transparent' : 'bg-slate-900/55 dark:bg-black/75 backdrop-blur-[3px]'
+          }`}
+          onClick={() => setShowStudentPickerModal(false)}
+        >
+          <div
+            className="w-full max-w-4xl h-[86vh] sm:h-[640px] max-h-[92vh] bg-white dark:bg-[#0E0E14] border border-slate-200 dark:border-[#262632] rounded-2xl sm:rounded-3xl shadow-2xl p-4 sm:p-6 flex flex-col gap-3 sm:gap-4 overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200/80 dark:border-[#222228] flex-shrink-0">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-800/40 text-[#8048A8] dark:text-[#D1A7FF] flex items-center justify-center flex-shrink-0">
+                  <Users className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <h3 className="font-black text-sm sm:text-base text-slate-900 dark:text-white truncate">
+                      Access Any Student
+                    </h3>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-[#1C1C26] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-[#2A2A36] flex-shrink-0">
+                      {filteredStudents.length}
+                    </span>
+                  </div>
+                  <p className="hidden sm:block text-xs text-slate-500 dark:text-slate-400 truncate">
+                    Inspect portal records or review recent student activity
+                  </p>
+                </div>
               </div>
               <button
+                type="button"
                 onClick={() => setShowStudentPickerModal(false)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-white"
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1A1A24] transition-colors cursor-pointer flex-shrink-0"
               >
                 <XCircle className="w-5 h-5" />
               </button>
             </div>
 
             {/* Student Search */}
-            <div className="relative">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+            <div className="relative flex-shrink-0">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={studentSearchQuery}
                 onChange={(e) => setStudentSearchQuery(e.target.value)}
                 placeholder="Search by student name, USN, or email..."
-                className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 dark:border-[#2A2A34] bg-slate-50 dark:bg-[#14141B] text-sm focus:outline-none focus:ring-2 focus:ring-[#8048A8]"
+                className="w-full pl-10 pr-9 py-2.5 rounded-2xl border border-slate-200 dark:border-[#2A2A34] bg-slate-50 dark:bg-[#14141B] text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[#8048A8] focus:ring-2 focus:ring-[#8048A8]/20 transition-all"
                 autoFocus
               />
+              {studentSearchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setStudentSearchQuery('')}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                  title="Clear search"
+                >
+                  <XCircle className="w-4 h-4" />
+                </button>
+              )}
             </div>
 
-            {/* Students List */}
-            <div className="flex-1 overflow-y-auto space-y-1.5 divide-y divide-slate-100 dark:divide-[#181822] pr-1">
+            {/* Students Card List */}
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain space-y-2.5 pr-1.5">
               {filteredStudents.length === 0 ? (
-                <div className="py-8 text-center text-slate-400 text-xs">
-                  No students found matching &quot;{studentSearchQuery}&quot;
+                <div className="h-full flex flex-col items-center justify-center text-center text-slate-400 text-xs space-y-1.5">
+                  <Users className="w-7 h-7 text-slate-300 dark:text-slate-700" />
+                  <p>No students found matching &quot;{studentSearchQuery}&quot;</p>
                 </div>
               ) : (
-                filteredStudents.map((st) => (
-                  <div
-                    key={st.usn}
-                    onClick={() => handleInspectStudent(st)}
-                    className="pt-1.5 flex items-center justify-between p-2.5 rounded-xl hover:bg-[#8048A8]/10 dark:hover:bg-[#1A1624] border border-transparent hover:border-[#8048A8]/30 transition-all cursor-pointer group"
-                    title={`Click to open homepage for ${st.name}`}
-                  >
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white group-hover:text-[#8048A8] dark:group-hover:text-[#D1A7FF] transition-colors">
-                          {st.name}
-                        </span>
-                        <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400 px-1.5 py-0.5 rounded bg-slate-200 dark:bg-[#202028]">
-                          {st.usn}
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-slate-500 font-mono">{st.college_email}</p>
-                    </div>
+                filteredStudents.map((st) => {
+                  const initials = (st.name || 'S')
+                    .split(/\s+/)
+                    .filter(Boolean)
+                    .slice(0, 2)
+                    .map((w) => w[0])
+                    .join('')
+                    .toUpperCase();
 
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleInspectStudent(st);
-                      }}
-                      className="px-3.5 py-1.5 rounded-lg bg-[#8048A8] hover:bg-[#6c3990] active:scale-95 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-all duration-150 touch-manipulation cursor-pointer border border-[#9b5cc4]"
+                  return (
+                    <div
+                      key={st.usn}
+                      onClick={() => handleInspectStudent(st)}
+                      className="flex items-center justify-between gap-2 sm:gap-3 p-2.5 sm:p-3.5 rounded-2xl border border-slate-200/80 dark:border-[#222230] bg-slate-50/70 dark:bg-[#13131B] hover:bg-white dark:hover:bg-[#181823] hover:border-[#8048A8]/50 dark:hover:border-[#8048A8]/50 hover:shadow-xs transition-all cursor-pointer group"
+                      title={`Click to open portal as ${st.name}`}
                     >
-                      <span>Open Portal</span>
-                      <ExternalLink className="w-3 h-3" />
-                    </button>
-                  </div>
-                ))
+                      <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+                        {st.profile_image ? (
+                          <img
+                            src={st.profile_image}
+                            alt=""
+                            referrerPolicy="no-referrer"
+                            className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl object-cover border border-slate-200 dark:border-[#2A2A38] flex-shrink-0"
+                          />
+                        ) : (
+                          <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-white dark:bg-[#1B1B26] border border-slate-200 dark:border-[#2A2A38] text-[#8048A8] dark:text-[#D1A7FF] font-extrabold text-[11px] sm:text-xs flex items-center justify-center flex-shrink-0">
+                            {initials}
+                          </div>
+                        )}
+
+                        <div className="min-w-0 flex-1 space-y-0.5 sm:space-y-1">
+                          <p className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white group-hover:text-[#8048A8] dark:group-hover:text-[#D1A7FF] transition-colors truncate">
+                            {st.name}
+                          </p>
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="font-mono text-[10px] font-bold text-slate-600 dark:text-slate-300 px-1.5 py-0.5 rounded-md bg-white dark:bg-[#1F1F2C] border border-slate-200/80 dark:border-[#2C2C3C] flex-shrink-0">
+                              {st.usn}
+                            </span>
+                            <span className="hidden sm:inline text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">
+                              {st.college_email}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 sm:gap-2 flex-shrink-0">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleOpenStudentActivity(st);
+                          }}
+                          className="p-2 sm:px-3 sm:py-2 rounded-xl bg-white dark:bg-[#1A1A24] hover:bg-indigo-50 dark:hover:bg-indigo-950/40 hover:border-indigo-300 dark:hover:border-indigo-700 hover:text-indigo-600 dark:hover:text-indigo-300 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-[#2C2C3A] text-xs font-semibold flex items-center gap-1.5 transition-colors touch-manipulation cursor-pointer"
+                          title={`View activity logs for ${st.name}`}
+                        >
+                          <Activity className="w-3.5 h-3.5" />
+                          <span className="hidden sm:inline">Activity</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleInspectStudent(st);
+                          }}
+                          className="px-2.5 sm:px-3.5 py-2 rounded-xl bg-[#8048A8] hover:bg-[#6c3990] active:scale-95 text-white text-xs font-semibold flex items-center gap-1.5 shadow-xs transition-all touch-manipulation cursor-pointer"
+                        >
+                          <span>Open</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
               )}
+            </div>
+
+            {/* Bottom Close Bar */}
+            <div className="pt-3 border-t border-slate-200/80 dark:border-[#222228] flex items-center justify-between flex-shrink-0">
+              <span className="text-xs text-slate-500 font-medium">
+                Showing {filteredStudents.length} of {allStudents.length} student(s)
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowStudentPickerModal(false)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1E1E26] transition-colors cursor-pointer"
+              >
+                Close
+              </button>
             </div>
           </div>
         </div>
@@ -2263,8 +3067,8 @@ export const AdminPortalPage: React.FC = () => {
       {/* MODAL 2: Portal Lock / Maintenance Mode Settings */}
       {/* ======================================================== */}
       {showLockConfirmModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-black/60 backdrop-blur-sm animate-fade-in">
-          <div className="w-full max-w-md bg-white dark:bg-[#0E0E14] border border-slate-200 dark:border-[#262632] rounded-2xl shadow-2xl p-6 space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-900/55 dark:bg-black/75 backdrop-blur-[3px]">
+          <div className="w-full max-w-md bg-white dark:bg-[#0E0E14] border border-slate-200 dark:border-[#262632] rounded-2xl sm:rounded-3xl shadow-2xl p-4 sm:p-6 space-y-4">
             <div className="flex items-center gap-3">
               <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${settings.is_locked ? 'bg-emerald-500/10 text-emerald-500' : 'bg-rose-500/10 text-rose-500'}`}>
                 {settings.is_locked ? <Unlock className="w-5 h-5" /> : <Lock className="w-5 h-5" />}
@@ -2312,7 +3116,7 @@ export const AdminPortalPage: React.FC = () => {
                 {isUpdatingLock ? (
                   <>
                     <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    <span>Syncing...</span>
+                    <span>Updating...</span>
                   </>
                 ) : (
                   <span>{settings.is_locked ? 'Confirm Unlock' : 'Confirm Lock Portal'}</span>
@@ -2328,20 +3132,19 @@ export const AdminPortalPage: React.FC = () => {
       {/* MODAL 4: Timetable Editor */}
       {/* ======================================================== */}
       {showTimetableEditorModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/75 backdrop-blur-md animate-fade-in">
-          <div className="w-full max-w-4xl bg-white dark:bg-[#0E0E14] border border-slate-200 dark:border-[#262632] rounded-3xl shadow-2xl p-4 sm:p-7 space-y-4 sm:space-y-5 max-h-[92vh] flex flex-col">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-900/55 dark:bg-black/75 backdrop-blur-[3px]">
+          <div className="w-full max-w-4xl h-[86vh] sm:h-[640px] max-h-[92vh] bg-white dark:bg-[#0E0E14] border border-slate-200 dark:border-[#262632] rounded-2xl sm:rounded-3xl shadow-2xl p-4 sm:p-6 flex flex-col gap-3 sm:gap-4 overflow-hidden">
             {/* Header */}
-            <div className="flex items-center justify-between pb-3.5 border-b border-slate-200/80 dark:border-[#222228]">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-2xl bg-purple-50 dark:bg-[#1A1626] border border-purple-200 dark:border-purple-800/40 text-[#8048A8] dark:text-[#D1A7FF] flex items-center justify-center font-bold flex-shrink-0">
-                  <Clock className="w-5 h-5 text-[#8048A8] dark:text-[#D1A7FF]" />
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200/80 dark:border-[#222228] flex-shrink-0">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-purple-50 dark:bg-[#1A1626] border border-purple-200 dark:border-purple-800/40 text-[#8048A8] dark:text-[#D1A7FF] flex items-center justify-center font-bold flex-shrink-0">
+                  <Clock className="w-4 h-4 text-[#8048A8] dark:text-[#D1A7FF]" />
                 </div>
-                <div>
-                  <h3 className="font-black text-base sm:text-lg text-slate-900 dark:text-white flex items-center gap-2">
-                    <span>Timetable Editor</span>
-
+                <div className="min-w-0">
+                  <h3 className="font-black text-sm sm:text-base text-slate-900 dark:text-white truncate">
+                    Timetable Editor
                   </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                  <p className="hidden sm:block text-xs text-slate-500 dark:text-slate-400 truncate">
                     Edit lecture periods, subjects, rooms, and faculty directly on the website.
                   </p>
                 </div>
@@ -2352,7 +3155,7 @@ export const AdminPortalPage: React.FC = () => {
                   setShowTimetableEditorModal(false);
                   setEditingLectureId(null);
                 }}
-                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1A1A24] transition-all cursor-pointer"
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1A1A24] transition-all cursor-pointer flex-shrink-0"
               >
                 <XCircle className="w-5 h-5" />
               </button>
@@ -2360,18 +3163,18 @@ export const AdminPortalPage: React.FC = () => {
 
             {/* Success alert */}
             {timetableSaveSuccess && (
-              <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs font-semibold flex items-center gap-2">
+              <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs font-semibold flex items-center gap-2 flex-shrink-0">
                 <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                 <span>Timetable successfully saved and updated!</span>
               </div>
             )}
 
             {/* Controls: Semester Selector + Day Selector */}
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 p-3 rounded-2xl bg-slate-50 dark:bg-[#14141C] border border-slate-200/80 dark:border-[#202028]">
+            <div className="flex flex-col gap-2.5 p-2.5 sm:p-3 rounded-2xl bg-slate-50 dark:bg-[#14141C] border border-slate-200/80 dark:border-[#202028] flex-shrink-0">
               {/* Semester buttons */}
-              <div className="flex items-center gap-1.5">
-                <span className="text-xs font-bold text-slate-500 dark:text-slate-400 mr-1">Semester:</span>
-                {[1, 2, 3].map((sem) => (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs font-bold text-slate-500 dark:text-slate-400 mr-1 flex-shrink-0">Semester:</span>
+                {[1, 2, 3, 4, 5, 6, 7, 8].map((sem) => (
                   <button
                     key={sem}
                     type="button"
@@ -2379,7 +3182,7 @@ export const AdminPortalPage: React.FC = () => {
                       setEditorSemester(sem);
                       setEditingLectureId(null);
                     }}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer ${editorSemester === sem
+                    className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer whitespace-nowrap flex-shrink-0 ${editorSemester === sem
                       ? 'bg-[#8048A8] text-white shadow-xs'
                       : 'bg-white dark:bg-[#1E1E28] text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-zinc-800 hover:bg-slate-100'
                       }`}
@@ -2390,7 +3193,8 @@ export const AdminPortalPage: React.FC = () => {
               </div>
 
               {/* Day Selector */}
-              <div className="flex items-center gap-1 overflow-x-auto pb-1 sm:pb-0">
+              <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-200/70 dark:border-[#22222C]">
+                <span className="text-xs font-bold text-slate-500 dark:text-slate-400 mr-1 flex-shrink-0">Day:</span>
                 {DAYS_OF_WEEK.map((d) => (
                   <button
                     key={d.full}
@@ -2400,7 +3204,7 @@ export const AdminPortalPage: React.FC = () => {
                       setShowAddLectureRow(false);
                       setEditingLectureId(null);
                     }}
-                    className={`px-2.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer ${editorDay === d.full
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer ${editorDay === d.full
                       ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-xs'
                       : 'bg-white dark:bg-[#1E1E28] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-zinc-800 hover:bg-slate-100'
                       }`}
@@ -2412,7 +3216,7 @@ export const AdminPortalPage: React.FC = () => {
             </div>
 
             {/* Lectures List for Selected Day */}
-            <div className="flex-1 overflow-y-auto space-y-3 pr-1">
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain space-y-3 pr-1">
               <div className="flex items-center justify-between">
                 <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
                   <span>{editorDay} Schedule</span>
@@ -2829,7 +3633,7 @@ export const AdminPortalPage: React.FC = () => {
             </div>
 
             {/* Bottom Actions */}
-            <div className="pt-3 border-t border-slate-200/80 dark:border-[#222228] flex items-center justify-end gap-2">
+            <div className="pt-3 border-t border-slate-200/80 dark:border-[#222228] flex items-center justify-end gap-2 flex-shrink-0">
               <button
                 type="button"
                 onClick={() => setShowTimetableEditorModal(false)}
@@ -2864,20 +3668,19 @@ export const AdminPortalPage: React.FC = () => {
       {/* MODAL 5: Exam Dates Manager */}
       {/* ======================================================== */}
       {showExamDatesManagerModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/75 backdrop-blur-md animate-fade-in">
-          <div className="w-full max-w-4xl bg-white dark:bg-[#0E0E14] border border-slate-200 dark:border-[#262632] rounded-3xl shadow-2xl p-4 sm:p-7 space-y-4 sm:space-y-5 max-h-[92vh] flex flex-col">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-900/55 dark:bg-black/75 backdrop-blur-[3px]">
+          <div className="w-full max-w-4xl h-[86vh] sm:h-[640px] max-h-[92vh] bg-white dark:bg-[#0E0E14] border border-slate-200 dark:border-[#262632] rounded-2xl sm:rounded-3xl shadow-2xl p-4 sm:p-6 flex flex-col gap-3 sm:gap-4 overflow-hidden">
             {/* Header */}
-            <div className="flex items-center justify-between pb-3.5 border-b border-slate-200/80 dark:border-[#222228]">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-2xl bg-amber-50 dark:bg-[#1F1910] border border-amber-200 dark:border-amber-800/40 text-amber-500 flex items-center justify-center font-bold flex-shrink-0">
-                  <CalendarDays className="w-5 h-5 text-amber-500" />
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200/80 dark:border-[#222228] flex-shrink-0">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-[#1F1910] border border-amber-200 dark:border-amber-800/40 text-amber-500 flex items-center justify-center font-bold flex-shrink-0">
+                  <CalendarDays className="w-4 h-4 text-amber-500" />
                 </div>
-                <div>
-                  <h3 className="font-black text-base sm:text-lg text-slate-900 dark:text-white flex items-center gap-2">
-                    <span>Exam Dates Manager</span>
-
+                <div className="min-w-0">
+                  <h3 className="font-black text-sm sm:text-base text-slate-900 dark:text-white truncate">
+                    Exam Dates Manager
                   </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                  <p className="hidden sm:block text-xs text-slate-500 dark:text-slate-400 truncate">
                     Add, edit, and publish exam schedules directly on the website.
                   </p>
                 </div>
@@ -2888,7 +3691,7 @@ export const AdminPortalPage: React.FC = () => {
                   setShowExamDatesManagerModal(false);
                   setEditingExamId(null);
                 }}
-                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1A1A24] transition-all cursor-pointer"
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1A1A24] transition-all cursor-pointer flex-shrink-0"
               >
                 <XCircle className="w-5 h-5" />
               </button>
@@ -2896,18 +3699,18 @@ export const AdminPortalPage: React.FC = () => {
 
             {/* Success alert */}
             {examSaveSuccess && (
-              <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs font-semibold flex items-center gap-2">
+              <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs font-semibold flex items-center gap-2 flex-shrink-0">
                 <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                 <span>Exam dates updated and saved successfully!</span>
               </div>
             )}
 
             {/* Controls Bar: Semester Selector + Exam Category Selector (Matching Timetable Modal layout) */}
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 p-3 rounded-2xl bg-slate-50 dark:bg-[#14141C] border border-slate-200/80 dark:border-[#202028]">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 p-2.5 sm:p-3 rounded-2xl bg-slate-50 dark:bg-[#14141C] border border-slate-200/80 dark:border-[#202028] flex-shrink-0">
               {/* Semester buttons */}
-              <div className="flex items-center gap-1.5">
-                <span className="text-xs font-bold text-slate-500 dark:text-slate-400 mr-1">Semester:</span>
-                {(['ALL', '1', '2', '3'] as const).map((sem) => (
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0 no-scrollbar">
+                <span className="text-xs font-bold text-slate-500 dark:text-slate-400 mr-1 flex-shrink-0">Semester:</span>
+                {(['ALL', '1', '2', '3', '4', '5', '6', '7', '8'] as const).map((sem) => (
                   <button
                     key={sem}
                     type="button"
@@ -2915,7 +3718,7 @@ export const AdminPortalPage: React.FC = () => {
                       setExamSemesterFilter(sem);
                       setEditingExamId(null);
                     }}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer ${examSemesterFilter === sem
+                    className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer whitespace-nowrap flex-shrink-0 ${examSemesterFilter === sem
                       ? 'bg-amber-500 text-slate-950 shadow-xs'
                       : 'bg-white dark:bg-[#1E1E28] text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-zinc-800 hover:bg-slate-100'
                       }`}
@@ -2947,7 +3750,7 @@ export const AdminPortalPage: React.FC = () => {
             </div>
 
             {/* Exams List area */}
-            <div className="flex-1 overflow-y-auto space-y-3 pr-1">
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain space-y-3 pr-1">
               <div className="flex items-center justify-between">
                 <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
                   <span>{examSemesterFilter === 'ALL' ? 'All Semesters' : `Semester ${examSemesterFilter}`} Exam Schedule</span>
@@ -2997,9 +3800,9 @@ export const AdminPortalPage: React.FC = () => {
                         onChange={(e) => setNewExamSemester(Number(e.target.value))}
                         className="w-full px-2.5 py-1.5 rounded-xl border border-slate-300 dark:border-zinc-700 bg-white dark:bg-[#121218] text-slate-900 dark:text-white"
                       >
-                        <option value="1">Semester 1</option>
-                        <option value="2">Semester 2</option>
-                        <option value="3">Semester 3</option>
+                        {[1, 2, 3, 4, 5, 6, 7, 8].map((s) => (
+                          <option key={s} value={s}>Semester {s}</option>
+                        ))}
                       </select>
                     </div>
 
@@ -3191,9 +3994,9 @@ export const AdminPortalPage: React.FC = () => {
                                 onChange={(e) => setEditExamSemester(Number(e.target.value))}
                                 className="w-full px-2.5 py-1.5 rounded-xl border border-slate-300 dark:border-zinc-700 bg-white dark:bg-[#121218] text-slate-900 dark:text-white"
                               >
-                                <option value="1">Semester 1</option>
-                                <option value="2">Semester 2</option>
-                                <option value="3">Semester 3</option>
+                                {[1, 2, 3, 4, 5, 6, 7, 8].map((s) => (
+                                  <option key={s} value={s}>Semester {s}</option>
+                                ))}
                               </select>
                             </div>
 
@@ -3386,7 +4189,7 @@ export const AdminPortalPage: React.FC = () => {
             </div>
 
             {/* Bottom Actions */}
-            <div className="pt-3 border-t border-slate-200/80 dark:border-[#222228] flex items-center justify-end">
+            <div className="pt-3 border-t border-slate-200/80 dark:border-[#222228] flex items-center justify-end flex-shrink-0">
               <button
                 type="button"
                 onClick={() => {
@@ -3409,22 +4212,22 @@ export const AdminPortalPage: React.FC = () => {
       {/* MODAL 7: Notices & Documents Manager */}
       {/* ======================================================== */}
       {showNoticesManagerModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/75 backdrop-blur-md animate-fade-in">
-          <div className="w-full max-w-4xl bg-white dark:bg-[#0E0E14] border border-slate-200 dark:border-[#262632] rounded-3xl shadow-2xl p-4 sm:p-7 space-y-4 max-h-[92vh] flex flex-col">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-900/55 dark:bg-black/75 backdrop-blur-[3px]">
+          <div className="w-full max-w-4xl h-[86vh] sm:h-[640px] max-h-[92vh] bg-white dark:bg-[#0E0E14] border border-slate-200 dark:border-[#262632] rounded-2xl sm:rounded-3xl shadow-2xl p-4 sm:p-6 flex flex-col gap-3 sm:gap-4 overflow-hidden">
             {/* Header */}
-            <div className="flex items-center justify-between pb-3.5 border-b border-slate-200/80 dark:border-[#222228]">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-2xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/40 text-blue-600 dark:text-blue-400 flex items-center justify-center font-bold flex-shrink-0">
-                  <Bell className="w-5 h-5 text-blue-500" />
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200/80 dark:border-[#222228] flex-shrink-0">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/40 text-blue-600 dark:text-blue-400 flex items-center justify-center font-bold flex-shrink-0">
+                  <Bell className="w-4 h-4 text-blue-500" />
                 </div>
-                <div>
-                  <h3 className="font-black text-base sm:text-lg text-slate-900 dark:text-white flex items-center gap-2">
-                    <span>Notices &amp; Docs Manager</span>
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 border border-blue-500/20">
+                <div className="min-w-0">
+                  <h3 className="font-black text-sm sm:text-base text-slate-900 dark:text-white flex items-center gap-2">
+                    <span className="truncate">Notices &amp; Docs Manager</span>
+                    <span className="hidden sm:inline-block text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 border border-blue-500/20 flex-shrink-0">
                       Announcements
                     </span>
                   </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                  <p className="hidden sm:block text-xs text-slate-500 dark:text-slate-400 truncate">
                     Publish announcements, edit notices, upload documents, and notify students instantly.
                   </p>
                 </div>
@@ -3436,7 +4239,7 @@ export const AdminPortalPage: React.FC = () => {
                   setEditingNoticeId(null);
                   setShowAddNoticeRow(false);
                 }}
-                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1A1A24] transition-all cursor-pointer"
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1A1A24] transition-all cursor-pointer flex-shrink-0"
               >
                 <XCircle className="w-5 h-5" />
               </button>
@@ -3444,7 +4247,7 @@ export const AdminPortalPage: React.FC = () => {
 
             {/* Success Alert */}
             {noticePublishSuccess && (
-              <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs font-semibold flex items-center gap-2">
+              <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs font-semibold flex items-center gap-2 flex-shrink-0">
                 <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
                 <span>Notice saved successfully!</span>
               </div>
@@ -3452,17 +4255,17 @@ export const AdminPortalPage: React.FC = () => {
 
             {/* Error Alert */}
             {noticeError && (
-              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs font-semibold flex items-center gap-2">
+              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs font-semibold flex items-center gap-2 flex-shrink-0">
                 <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 flex-shrink-0" />
                 <span>{noticeError}</span>
               </div>
             )}
 
             {/* Controls Bar: Semester Filters + Search & Refresh (Matching Timetable/Exam Dates) */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-1">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-2 flex-shrink-0">
               {/* Semester Selector Chips */}
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
-                {(['ALL', 1, 2, 3] as const).map((sem) => (
+              <div className="flex flex-wrap items-center gap-1">
+                {(['ALL', 1, 2, 3, 4, 5, 6, 7, 8] as const).map((sem) => (
                   <button
                     key={sem}
                     type="button"
@@ -3470,7 +4273,7 @@ export const AdminPortalPage: React.FC = () => {
                       setNoticeSemesterFilter(sem);
                       setEditingNoticeId(null);
                     }}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer whitespace-nowrap ${
+                    className={`px-2.5 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer whitespace-nowrap ${
                       noticeSemesterFilter === sem
                         ? 'bg-blue-600 text-white shadow-xs'
                         : 'bg-white dark:bg-[#1E1E28] text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-zinc-800 hover:bg-slate-100 dark:hover:bg-[#252535]'
@@ -3482,8 +4285,8 @@ export const AdminPortalPage: React.FC = () => {
               </div>
 
               {/* Search Bar & Refresh */}
-              <div className="flex items-center gap-2">
-                <div className="relative flex-1 sm:w-56">
+              <div className="flex items-center gap-2 flex-shrink-0">
+                <div className="relative flex-1 md:w-44">
                   <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
@@ -3512,7 +4315,7 @@ export const AdminPortalPage: React.FC = () => {
             </div>
 
             {/* Notices List Area */}
-            <div className="flex-1 overflow-y-auto space-y-3 pr-1">
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain space-y-3 pr-1">
               <div className="flex items-center justify-between">
                 <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
                   <span>
@@ -3567,9 +4370,9 @@ export const AdminPortalPage: React.FC = () => {
                         className="w-full px-2.5 py-1.5 rounded-xl border border-slate-300 dark:border-zinc-700 bg-white dark:bg-[#121218] text-slate-900 dark:text-white"
                       >
                         <option value="ALL">All Semesters (General)</option>
-                        <option value="1">Semester 1</option>
-                        <option value="2">Semester 2</option>
-                        <option value="3">Semester 3</option>
+                        {[1, 2, 3, 4, 5, 6, 7, 8].map((s) => (
+                          <option key={s} value={s}>Semester {s}</option>
+                        ))}
                       </select>
                     </div>
 
@@ -3785,9 +4588,9 @@ export const AdminPortalPage: React.FC = () => {
                                 className="w-full px-2.5 py-1.5 rounded-xl border border-slate-300 dark:border-zinc-700 bg-white dark:bg-[#121218] text-slate-900 dark:text-white"
                               >
                                 <option value="ALL">All Semesters (General)</option>
-                                <option value="1">Semester 1</option>
-                                <option value="2">Semester 2</option>
-                                <option value="3">Semester 3</option>
+                                {[1, 2, 3, 4, 5, 6, 7, 8].map((s) => (
+                                  <option key={s} value={s}>Semester {s}</option>
+                                ))}
                               </select>
                             </div>
 
@@ -4078,7 +4881,7 @@ export const AdminPortalPage: React.FC = () => {
             </div>
 
             {/* Bottom Actions */}
-            <div className="pt-3 border-t border-slate-200/80 dark:border-[#222228] flex items-center justify-end">
+            <div className="pt-3 border-t border-slate-200/80 dark:border-[#222228] flex items-center justify-end flex-shrink-0">
               <button
                 type="button"
                 onClick={() => {
@@ -4099,39 +4902,62 @@ export const AdminPortalPage: React.FC = () => {
       {/* MODAL 9: Semester Data Files Upload */}
       {/* ======================================================== */}
       {showSemesterDataUploadModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/75 backdrop-blur-md animate-fade-in">
-          <div className="w-full max-w-4xl bg-white dark:bg-[#0E0E14] border border-slate-200 dark:border-[#262632] rounded-3xl shadow-2xl p-4 sm:p-7 space-y-4 max-h-[92vh] flex flex-col">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-900/55 dark:bg-black/75 backdrop-blur-[3px]">
+          <div className="w-full max-w-4xl h-[86vh] sm:h-[640px] max-h-[92vh] bg-white dark:bg-[#0E0E14] border border-slate-200 dark:border-[#262632] rounded-2xl sm:rounded-3xl shadow-2xl p-4 sm:p-6 flex flex-col gap-3 sm:gap-4 overflow-hidden">
             {/* Header */}
-            <div className="flex items-center justify-between pb-3.5 border-b border-slate-200/80 dark:border-[#222228]">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-2xl bg-cyan-50 dark:bg-cyan-950/40 border border-cyan-200 dark:border-cyan-800/40 text-cyan-600 dark:text-cyan-400 flex items-center justify-center font-bold flex-shrink-0">
-                  <FolderUp className="w-5 h-5 text-cyan-500" />
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200/80 dark:border-[#222228] flex-shrink-0">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-cyan-50 dark:bg-cyan-950/40 border border-cyan-200 dark:border-cyan-800/40 text-cyan-600 dark:text-cyan-400 flex items-center justify-center font-bold flex-shrink-0">
+                  <FolderUp className="w-4 h-4 text-cyan-500" />
                 </div>
-                <div>
-                  <h3 className="font-black text-base sm:text-lg text-slate-900 dark:text-white flex items-center gap-2">
-                    <span>Semester Files Manager</span>
-
+                <div className="min-w-0">
+                  <h3 className="font-black text-sm sm:text-base text-slate-900 dark:text-white truncate">
+                    Semester Files Manager
                   </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                  <p className="hidden sm:block text-xs text-slate-500 dark:text-slate-400 truncate">
                     Upload and manage notes, syllabus, question papers, and study materials for students.
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowSemesterDataUploadModal(false);
-                  setShowSemUploadForm(false);
-                }}
-                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1A1A24] transition-all cursor-pointer"
-              >
-                <XCircle className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-1.5 flex-shrink-0">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setSemUploadErrorMsg(null);
+                    setSemUploadSuccessMsg(null);
+                    const res = await semesterDataService.ensureAllSemesterFolders();
+                    if (res.success) {
+                      setSemUploadSuccessMsg(
+                        res.created && res.created.length > 0
+                          ? `Created & connected folders: ${res.created.join(', ')}`
+                          : 'All Sem 1–8 Drive folders are already connected!'
+                      );
+                      void loadExistingSemesterFiles(semDataUploadSemester, true);
+                    } else {
+                      setSemUploadErrorMsg(res.error || 'Deploy latest Code.gs to auto-create Sem 5–8 Drive folders.');
+                    }
+                  }}
+                  className="px-2.5 py-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap"
+                  title="Create/sync SBJIT-SP-SD-SEM1..8 subfolders in Google Drive"
+                >
+                  Sync Sem 1–8 Folders
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowSemesterDataUploadModal(false);
+                    setShowSemUploadForm(false);
+                  }}
+                  className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1A1A24] transition-all cursor-pointer flex-shrink-0"
+                >
+                  <XCircle className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
             {/* Success Alert */}
             {semUploadSuccessMsg && (
-              <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs font-semibold flex items-center gap-2">
+              <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs font-semibold flex items-center gap-2 flex-shrink-0">
                 <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
                 <span>{semUploadSuccessMsg}</span>
               </div>
@@ -4139,17 +4965,17 @@ export const AdminPortalPage: React.FC = () => {
 
             {/* Error Alert */}
             {semUploadErrorMsg && (
-              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs font-semibold flex items-center gap-2">
+              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs font-semibold flex items-center gap-2 flex-shrink-0">
                 <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 flex-shrink-0" />
                 <span>{semUploadErrorMsg}</span>
               </div>
             )}
 
             {/* Controls Bar: Semester Chips + Search + Refresh */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-1">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 flex-shrink-0">
               {/* Semester Tabs */}
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
-                {[1, 2, 3].map((sem) => (
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0 no-scrollbar">
+                {[1, 2, 3, 4, 5, 6, 7, 8].map((sem) => (
                   <button
                     key={sem}
                     type="button"
@@ -4157,13 +4983,13 @@ export const AdminPortalPage: React.FC = () => {
                       setSemDataUploadSemester(sem);
                       loadExistingSemesterFiles(sem, false);
                     }}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap flex-shrink-0 ${
                       semDataUploadSemester === sem
                         ? 'bg-cyan-600 text-white shadow-xs'
                         : 'bg-white dark:bg-[#1E1E28] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-zinc-800 hover:bg-slate-100 dark:hover:bg-[#252535]'
                     }`}
                   >
-                    Semester {sem}
+                    Sem {sem}
                   </button>
                 ))}
               </div>
@@ -4193,7 +5019,7 @@ export const AdminPortalPage: React.FC = () => {
             </div>
 
             {/* Files List Area */}
-            <div className="flex-1 overflow-y-auto space-y-3 pr-1">
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain space-y-3 pr-1">
               <div className="flex items-center justify-between">
                 <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
                   <span>Semester {semDataUploadSemester} Files</span>
@@ -4451,7 +5277,7 @@ export const AdminPortalPage: React.FC = () => {
             </div>
 
             {/* Bottom Actions */}
-            <div className="pt-3 border-t border-slate-200/80 dark:border-[#222228] flex items-center justify-end">
+            <div className="pt-3 border-t border-slate-200/80 dark:border-[#222228] flex items-center justify-end flex-shrink-0">
               <button
                 type="button"
                 onClick={() => {
@@ -4471,23 +5297,23 @@ export const AdminPortalPage: React.FC = () => {
       {/* MODAL 10: Change Details / Requests Management Modal */}
       {/* ======================================================== */}
       {showChangeRequestsModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/75 backdrop-blur-md animate-fade-in">
-          <div className="w-full max-w-4xl bg-white dark:bg-[#0E0E14] border border-slate-200 dark:border-[#262632] rounded-3xl shadow-2xl p-4 sm:p-7 space-y-4 max-h-[92vh] flex flex-col">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-900/55 dark:bg-black/75 backdrop-blur-[3px]">
+          <div className="w-full max-w-4xl h-[86vh] sm:h-[640px] max-h-[92vh] bg-white dark:bg-[#0E0E14] border border-slate-200 dark:border-[#262632] rounded-2xl sm:rounded-3xl shadow-2xl p-4 sm:p-6 flex flex-col gap-3 sm:gap-4 overflow-hidden">
             {/* Header */}
-            <div className="flex items-center justify-between pb-3.5 border-b border-slate-200/80 dark:border-[#222228]">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/40 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold flex-shrink-0">
-                  <UserCheck className="w-5 h-5 text-emerald-500" />
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200/80 dark:border-[#222228] flex-shrink-0">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/40 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold flex-shrink-0">
+                  <UserCheck className="w-4 h-4 text-emerald-500" />
                 </div>
-                <div>
-                  <h3 className="font-black text-base sm:text-lg text-slate-900 dark:text-white flex items-center gap-2">
-                    <span>Student Change Details</span>
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-                      {requests.length} Pending
+                <div className="min-w-0">
+                  <h3 className="font-black text-sm sm:text-base text-slate-900 dark:text-white flex items-center gap-2">
+                    <span className="truncate">Student Change Requests</span>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 border border-amber-500/20 flex-shrink-0">
+                      {pendingRequestsCount} Pending
                     </span>
                   </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Review and verify student profile updates, discrepancy reports, and record changes.
+                  <p className="hidden sm:block text-xs text-slate-500 dark:text-slate-400 truncate">
+                    Approve requests to update Profile or Semester Marks sheets automatically, or reject with a remark.
                   </p>
                 </div>
               </div>
@@ -4497,7 +5323,7 @@ export const AdminPortalPage: React.FC = () => {
                   setShowChangeRequestsModal(false);
                   setChangeSearchQuery('');
                 }}
-                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1A1A24] transition-all cursor-pointer"
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1A1A24] transition-all cursor-pointer flex-shrink-0"
               >
                 <XCircle className="w-5 h-5" />
               </button>
@@ -4505,143 +5331,259 @@ export const AdminPortalPage: React.FC = () => {
 
             {/* Notification alert */}
             {changeActionMessage && (
-              <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/40 text-emerald-800 dark:text-emerald-200 text-xs font-semibold flex items-center gap-2 animate-in fade-in">
-                <CheckCircle2 className="w-4 h-4 text-emerald-500 flex-shrink-0" />
+              <div
+                className={`p-3 rounded-xl border text-xs font-semibold flex items-center gap-2 flex-shrink-0 ${
+                  changeActionIsError
+                    ? 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800/40 text-rose-800 dark:text-rose-200'
+                    : 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/40 text-emerald-800 dark:text-emerald-200'
+                }`}
+              >
+                {changeActionIsError ? (
+                  <AlertTriangle className="w-4 h-4 text-rose-500 flex-shrink-0" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-500 flex-shrink-0" />
+                )}
                 <span>{changeActionMessage}</span>
               </div>
             )}
 
-            {/* Controls Bar: Search & Refresh */}
-            <div className="flex items-center gap-2 pb-1">
-              <div className="relative flex-1">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
-                <input
-                  type="text"
-                  value={changeSearchQuery}
-                  onChange={(e) => setChangeSearchQuery(e.target.value)}
-                  placeholder="Search by student name, USN, field name, or requested value..."
-                  className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-slate-300 dark:border-zinc-700 bg-white dark:bg-[#121218] text-slate-900 dark:text-white text-xs placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                />
+            {/* Controls Bar: Filter Tabs + Search + Refresh */}
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2 flex-shrink-0">
+              <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-[#15151D] border border-slate-200/80 dark:border-zinc-800 self-start">
+                {(
+                  [
+                    { key: 'PENDING', label: `Pending (${pendingRequestsCount})` },
+                    { key: 'HISTORY', label: `History (${historyRequestsCount})` },
+                    { key: 'ALL', label: `All (${requests.length})` },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    onClick={() => setChangeStatusFilter(tab.key)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                      changeStatusFilter === tab.key
+                        ? 'bg-white dark:bg-[#22222E] text-slate-900 dark:text-white shadow-xs'
+                        : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
               </div>
 
-              <button
-                type="button"
-                onClick={handleManualRefresh}
-                disabled={isRefreshing}
-                className="px-3 py-1.5 rounded-xl border border-slate-300 dark:border-zinc-700 bg-white dark:bg-[#121218] hover:bg-slate-100 dark:hover:bg-[#181822] text-slate-700 dark:text-slate-300 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
-                title="Refresh requests list"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 text-emerald-500 ${isRefreshing ? 'animate-spin' : ''}`} />
-                <span className="hidden sm:inline">Refresh</span>
-              </button>
+              <div className="flex items-center gap-2 flex-1">
+                <div className="relative flex-1">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+                  <input
+                    type="text"
+                    value={changeSearchQuery}
+                    onChange={(e) => setChangeSearchQuery(e.target.value)}
+                    placeholder="Search student, USN, field, or value..."
+                    className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-slate-300 dark:border-zinc-700 bg-white dark:bg-[#121218] text-slate-900 dark:text-white text-xs placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleManualRefresh}
+                  disabled={isRefreshing}
+                  className="px-3 py-1.5 rounded-xl border border-slate-300 dark:border-zinc-700 bg-white dark:bg-[#121218] hover:bg-slate-100 dark:hover:bg-[#181822] text-slate-700 dark:text-slate-300 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                  title="Refresh requests list"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 text-emerald-500 ${isRefreshing ? 'animate-spin' : ''}`} />
+                  <span className="hidden sm:inline">Refresh</span>
+                </button>
+              </div>
             </div>
 
             {/* Change Requests List */}
-            <div className="flex-1 overflow-y-auto max-h-[56vh] pr-1 space-y-3">
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain pr-1 space-y-3">
               {filteredChangeRequests.length === 0 ? (
                 <div className="text-center py-12 px-4 rounded-2xl border border-dashed border-slate-200 dark:border-zinc-800 bg-slate-50/50 dark:bg-[#121218]">
                   <div className="w-12 h-12 rounded-full bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/40 flex items-center justify-center mx-auto mb-3">
                     <CheckCircle2 className="w-6 h-6 text-emerald-500" />
                   </div>
                   <h4 className="text-sm font-bold text-slate-900 dark:text-white">
-                    {changeSearchQuery.trim() ? 'No matching change requests' : 'All change requests resolved'}
+                    {changeSearchQuery.trim()
+                      ? 'No matching change requests'
+                      : changeStatusFilter === 'PENDING'
+                      ? 'No pending change requests'
+                      : 'No change requests found'}
                   </h4>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-sm mx-auto">
                     {changeSearchQuery.trim()
                       ? `No change requests matched "${changeSearchQuery}". Try clearing your search query.`
-                      : 'There are currently no pending student profile or record update requests.'}
+                      : changeStatusFilter === 'PENDING'
+                      ? 'All student profile update requests have been reviewed.'
+                      : 'No historical profile update requests are recorded yet.'}
                   </p>
                 </div>
               ) : (
                 <div className="space-y-3">
-                  {filteredChangeRequests.map((req) => (
-                    <div
-                      key={req.id}
-                      className="p-4 rounded-2xl border border-slate-200/90 dark:border-[#20202A] bg-slate-50/60 dark:bg-[#121218] hover:border-slate-300 dark:hover:border-zinc-700 transition-all space-y-3 shadow-xs"
-                    >
-                      {/* Header: Student Info + Field Badge + Submitted Time */}
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-bold text-sm text-slate-900 dark:text-white">
-                            {req.student_name}
-                          </span>
-                          <span className="font-mono text-xs text-slate-600 dark:text-slate-300 px-2 py-0.5 rounded-lg bg-slate-200/70 dark:bg-[#1C1C24] font-semibold">
-                            {req.student_usn}
-                          </span>
-                          <span className="text-xs font-bold px-2 py-0.5 rounded-lg bg-purple-100/80 dark:bg-purple-950/40 text-[#8048A8] dark:text-[#D1A7FF] border border-purple-200/70 dark:border-purple-800/40">
-                            Field: {req.field_name}
-                          </span>
+                  {filteredChangeRequests.map((req) => {
+                    const reqStatus = (req.status || 'PENDING').toUpperCase();
+                    const isPending = reqStatus === 'PENDING';
+                    const isApproved = reqStatus === 'APPROVED';
+                    const isMarksReq = String(req.field_name || '').trim().toLowerCase().startsWith('marks |');
+                    const isWorking = resolvingRequestId === req.id;
+                    const displayOld = String(req.old_value || '').replace(/^'/, '') || '(Empty)';
+                    const displayNew = String(req.new_value || '').replace(/^'/, '') || '(Empty)';
+
+                    return (
+                      <div
+                        key={req.id}
+                        className="p-4 rounded-2xl border border-slate-200/90 dark:border-[#20202A] bg-slate-50/60 dark:bg-[#121218] hover:border-slate-300 dark:hover:border-zinc-700 transition-colors space-y-3 shadow-xs"
+                      >
+                        {/* Header: Student Info + Field Badge + Status + Submitted Time */}
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-bold text-sm text-slate-900 dark:text-white">
+                              {req.student_name}
+                            </span>
+                            <span className="font-mono text-xs text-slate-600 dark:text-slate-300 px-2 py-0.5 rounded-lg bg-slate-200/70 dark:bg-[#1C1C24] font-semibold">
+                              {req.student_usn}
+                            </span>
+                            <span
+                              className={`text-xs font-bold px-2 py-0.5 rounded-lg border ${
+                                isMarksReq
+                                  ? 'bg-sky-100/80 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border-sky-200/70 dark:border-sky-800/40'
+                                  : 'bg-purple-100/80 dark:bg-purple-950/40 text-[#8048A8] dark:text-[#D1A7FF] border-purple-200/70 dark:border-purple-800/40'
+                              }`}
+                            >
+                              {isMarksReq ? req.field_name : `Field: ${req.field_name}`}
+                            </span>
+                            <span
+                              className={`text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full border ${
+                                isPending
+                                  ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800/40'
+                                  : isApproved
+                                  ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/40'
+                                  : 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800/40'
+                              }`}
+                            >
+                              {reqStatus}
+                            </span>
+                          </div>
+                          {req.submitted_at && (
+                            <span className="text-[11px] text-slate-400 font-medium">
+                              {req.submitted_at}
+                            </span>
+                          )}
                         </div>
-                        {req.submitted_at && (
-                          <span className="text-[11px] text-slate-400 font-medium">
-                            {req.submitted_at}
-                          </span>
+
+                        {/* Current vs Requested Value Comparison */}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                          <div className="p-3 rounded-xl bg-white dark:bg-[#181822] border border-slate-200/70 dark:border-zinc-800">
+                            <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+                              Current Value
+                            </span>
+                            <span className="text-slate-600 dark:text-slate-300 font-medium break-all line-through decoration-slate-400/80">
+                              {displayOld}
+                            </span>
+                          </div>
+                          <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200/70 dark:border-emerald-800/30">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 mb-1 flex items-center gap-1">
+                              <Check className="w-3 h-3" />
+                              <span>Requested Value</span>
+                            </span>
+                            <span className="font-bold text-emerald-700 dark:text-emerald-300 break-all">
+                              {displayNew}
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Reason Quote (if any) */}
+                        {req.reason && (
+                          <div className="px-3 py-2 rounded-xl bg-white/70 dark:bg-[#181822]/70 border border-slate-200/60 dark:border-zinc-800/80 text-xs text-slate-600 dark:text-slate-300 italic flex items-start gap-1.5">
+                            <span className="font-semibold not-italic text-slate-400">Student Note:</span>
+                            <span>&quot;{req.reason}&quot;</span>
+                          </div>
+                        )}
+
+                        {/* Existing Admin Remark for History Items */}
+                        {!isPending && req.admin_note && (
+                          <div className="px-3 py-2 rounded-xl bg-slate-100/80 dark:bg-[#181822] border border-slate-200/80 dark:border-zinc-800 text-xs text-slate-700 dark:text-slate-300 flex items-start gap-1.5">
+                            <span className="font-semibold text-slate-500">Admin Note:</span>
+                            <span>{req.admin_note}</span>
+                          </div>
+                        )}
+
+                        {/* Footer Actions */}
+                        {isPending ? (
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-2 border-t border-slate-200/60 dark:border-[#1E1E26]">
+                            <input
+                              type="text"
+                              value={changeAdminNotes[req.id] || ''}
+                              onChange={(e) =>
+                                setChangeAdminNotes((prev) => ({
+                                  ...prev,
+                                  [req.id]: e.target.value,
+                                }))
+                              }
+                              placeholder="Optional admin remark (shown to student)..."
+                              disabled={isWorking}
+                              className="flex-1 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#181822] text-xs text-slate-800 dark:text-slate-200 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-emerald-500 disabled:opacity-50"
+                            />
+                            <div className="flex items-center gap-2 ml-auto flex-shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleRejectChangeRequest(req)}
+                                disabled={isWorking}
+                                className="px-3 py-1.5 rounded-xl text-xs font-bold border border-rose-200 dark:border-rose-800/50 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/30 dark:hover:bg-rose-950/60 text-rose-700 dark:text-rose-300 transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                              >
+                                <XCircle className="w-3.5 h-3.5" />
+                                <span>Reject</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleApproveChangeRequest(req)}
+                                disabled={isWorking}
+                                className="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                              >
+                                {isWorking ? (
+                                  <>
+                                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                                    <span>Updating Sheet...</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Check className="w-3.5 h-3.5" />
+                                    <span>Approve &amp; Update Sheet</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="flex items-center justify-between pt-2 border-t border-slate-200/60 dark:border-[#1E1E26]">
+                            <span className="text-[11px] text-slate-400">
+                              {isApproved
+                                ? isMarksReq
+                                  ? 'Approved and synced to Semester Marks Sheet.'
+                                  : 'Approved and synced to Profile Sheet.'
+                                : 'Rejected; sheet left unchanged.'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleRequestDone(req.id)}
+                              disabled={isWorking}
+                              className="px-3 py-1 rounded-xl text-[11px] font-semibold border border-slate-200 dark:border-zinc-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1E1E26] transition-colors flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>Remove</span>
+                            </button>
+                          </div>
                         )}
                       </div>
-
-                      {/* Current vs Requested Value Comparison */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                        <div className="p-3 rounded-xl bg-white dark:bg-[#181822] border border-slate-200/70 dark:border-zinc-800">
-                          <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
-                            Current Value
-                          </span>
-                          <span className="text-slate-600 dark:text-slate-300 font-medium break-all line-through decoration-slate-400/80">
-                            {req.old_value || '(Empty)'}
-                          </span>
-                        </div>
-                        <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200/70 dark:border-emerald-800/30">
-                          <span className="block text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 mb-1 flex items-center gap-1">
-                            <Check className="w-3 h-3" />
-                            <span>Requested Value</span>
-                          </span>
-                          <span className="font-bold text-emerald-700 dark:text-emerald-300 break-all">
-                            {req.new_value}
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Reason Quote (if any) */}
-                      {req.reason && (
-                        <div className="px-3 py-2 rounded-xl bg-white/70 dark:bg-[#181822]/70 border border-slate-200/60 dark:border-zinc-800/80 text-xs text-slate-600 dark:text-slate-300 italic flex items-start gap-1.5">
-                          <span className="font-semibold not-italic text-slate-400">Note:</span>
-                          <span>&quot;{req.reason}&quot;</span>
-                        </div>
-                      )}
-
-                      {/* Footer Actions */}
-                      <div className="flex items-center justify-between pt-2 border-t border-slate-200/60 dark:border-[#1E1E26]">
-                        <span className="text-[11px] text-slate-400 hidden sm:inline">
-                          Review student records and mark as resolved once updated.
-                        </span>
-                        <div className="flex items-center gap-2 ml-auto">
-                          <button
-                            type="button"
-                            onClick={() => handleRequestDone(req.id)}
-                            disabled={resolvingRequestId === req.id}
-                            className="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white shadow-xs transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                          >
-                            {resolvingRequestId === req.id ? (
-                              <>
-                                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                                <span>Resolving...</span>
-                              </>
-                            ) : (
-                              <>
-                                <Check className="w-3.5 h-3.5" />
-                                <span>Done / Resolve</span>
-                              </>
-                            )}
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
 
             {/* Bottom Actions */}
-            <div className="pt-3 border-t border-slate-200/80 dark:border-[#222228] flex items-center justify-between">
+            <div className="pt-3 border-t border-slate-200/80 dark:border-[#222228] flex items-center justify-between flex-shrink-0">
               <span className="text-xs text-slate-500 font-medium">
                 Showing {filteredChangeRequests.length} of {requests.length} total request(s)
               </span>
@@ -4664,22 +5606,22 @@ export const AdminPortalPage: React.FC = () => {
       {/* MODAL 11: Block User Management (blockuser) */}
       {/* ======================================================== */}
       {showBlockedUsersModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/75 backdrop-blur-md animate-fade-in">
-          <div className="w-full max-w-4xl bg-white dark:bg-[#0E0E14] border border-slate-200 dark:border-[#262632] rounded-3xl shadow-2xl p-4 sm:p-7 space-y-4 max-h-[92vh] flex flex-col">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-900/55 dark:bg-black/75 backdrop-blur-[3px]">
+          <div className="w-full max-w-4xl h-[86vh] sm:h-[640px] max-h-[92vh] bg-white dark:bg-[#0E0E14] border border-slate-200 dark:border-[#262632] rounded-2xl sm:rounded-3xl shadow-2xl p-4 sm:p-6 flex flex-col gap-3 sm:gap-4 overflow-hidden">
             {/* Header */}
-            <div className="flex items-center justify-between pb-3.5 border-b border-slate-200/80 dark:border-[#222228]">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/40 text-rose-600 dark:text-rose-400 flex items-center justify-center font-bold flex-shrink-0">
-                  <UserX className="w-5 h-5 text-rose-500" />
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200/80 dark:border-[#222228] flex-shrink-0">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/40 text-rose-600 dark:text-rose-400 flex items-center justify-center font-bold flex-shrink-0">
+                  <UserX className="w-4 h-4 text-rose-500" />
                 </div>
-                <div>
-                  <h3 className="font-black text-base sm:text-lg text-slate-900 dark:text-white flex items-center gap-2">
-                    <span>Block User</span>
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-500/20">
+                <div className="min-w-0">
+                  <h3 className="font-black text-sm sm:text-base text-slate-900 dark:text-white flex items-center gap-2">
+                    <span className="truncate">Block User</span>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-500/20 flex-shrink-0">
                       {blockedUsers.length} Blocked
                     </span>
                   </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                  <p className="hidden sm:block text-xs text-slate-500 dark:text-slate-400 truncate">
                     Manage all portal users. Blocking an active user notifies them and signs them out automatically.
                   </p>
                 </div>
@@ -4691,7 +5633,7 @@ export const AdminPortalPage: React.FC = () => {
                   setBlockingUserId(null);
                   setShowManualBlockRow(false);
                 }}
-                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1A1A24] transition-all cursor-pointer"
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1A1A24] transition-all cursor-pointer flex-shrink-0"
               >
                 <XCircle className="w-5 h-5" />
               </button>
@@ -4699,14 +5641,14 @@ export const AdminPortalPage: React.FC = () => {
 
             {/* Notification alert */}
             {blockActionMessage && (
-              <div className="p-3 rounded-xl bg-slate-100 dark:bg-[#181824] border border-slate-300 dark:border-zinc-700 text-slate-900 dark:text-white text-xs font-semibold flex items-center gap-2 animate-in fade-in">
+              <div className="p-3 rounded-xl bg-slate-100 dark:bg-[#181824] border border-slate-300 dark:border-zinc-700 text-slate-900 dark:text-white text-xs font-semibold flex items-center gap-2 flex-shrink-0">
                 <Sparkles className="w-4 h-4 text-[#8048A8] flex-shrink-0" />
                 <span>{blockActionMessage}</span>
               </div>
             )}
 
             {/* Controls Bar: Status Filter Chips + Search & Refresh */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-1">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 flex-shrink-0">
               <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
                 {(['ALL', 'BLOCKED', 'ACTIVE'] as const).map((st) => (
                   <button
@@ -4768,7 +5710,7 @@ export const AdminPortalPage: React.FC = () => {
             </div>
 
             {/* Users List Area */}
-            <div className="flex-1 overflow-y-auto space-y-3 pr-1">
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain space-y-3 pr-1">
               <div className="flex items-center justify-between">
                 <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
                   <span>All Users</span>
@@ -5039,7 +5981,7 @@ export const AdminPortalPage: React.FC = () => {
             </div>
 
             {/* Bottom Actions */}
-            <div className="pt-3 border-t border-slate-200/80 dark:border-[#222228] flex items-center justify-end">
+            <div className="pt-3 border-t border-slate-200/80 dark:border-[#222228] flex items-center justify-end flex-shrink-0">
               <button
                 type="button"
                 onClick={() => {
@@ -5050,6 +5992,562 @@ export const AdminPortalPage: React.FC = () => {
                 className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1E1E26] transition-all cursor-pointer"
               >
                 Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* MODAL 12: Portal Sections Live Visibility Control */}
+      {/* ======================================================== */}
+      {showPortalSectionsModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-900/55 dark:bg-black/75 backdrop-blur-[3px]">
+          <div className="w-full max-w-4xl h-[86vh] sm:h-[640px] max-h-[92vh] bg-white dark:bg-[#0E0E14] border border-slate-200 dark:border-[#262632] rounded-2xl sm:rounded-3xl shadow-2xl p-4 sm:p-6 flex flex-col gap-3 sm:gap-4 overflow-hidden">
+            {/* Header */}
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200/80 dark:border-[#222228] flex-shrink-0">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/40 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-bold flex-shrink-0">
+                  <Sliders className="w-4 h-4 text-indigo-500" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="font-black text-sm sm:text-base text-slate-900 dark:text-white flex items-center gap-2">
+                    <span className="truncate">Portal Sections Control</span>
+                    <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-300 border border-indigo-500/20 flex-shrink-0">
+                      {isLoadingPortalSections && <RefreshCw className="w-2.5 h-2.5 animate-spin" />}
+                      {enabledSectionsCount}/{PORTAL_SECTION_DEFINITIONS.length} Active
+                    </span>
+                  </h3>
+                  <p className="hidden sm:block text-xs text-slate-500 dark:text-slate-400 truncate">
+                    Manage live visibility and availability of student portal sections.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowPortalSectionsModal(false);
+                  setSectionActionMessage(null);
+                }}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1A1A24] transition-all cursor-pointer flex-shrink-0"
+              >
+                <XCircle className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Status Banner */}
+            {sectionActionMessage && (
+              <div className="p-3 rounded-xl bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/40 text-indigo-900 dark:text-indigo-200 text-xs font-semibold flex items-center gap-2 flex-shrink-0">
+                <CheckCircle2 className="w-4 h-4 text-indigo-500 flex-shrink-0" />
+                <span>{sectionActionMessage}</span>
+              </div>
+            )}
+
+            {/* Quick Toolbar */}
+            <div className="flex flex-wrap items-center justify-between gap-2 flex-shrink-0">
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 hidden sm:inline">
+                <strong>Enable:</strong> live &amp; clickable &bull; <strong>Maintenance:</strong> visible, not clickable &bull; <strong>Disable:</strong> completely hidden.
+              </span>
+              <div className="flex items-center gap-2 ml-auto sm:ml-0">
+                <button
+                  type="button"
+                  onClick={handleEnableAllPortalSections}
+                  disabled={isSavingPortalSections || enabledSectionsCount === PORTAL_SECTION_DEFINITIONS.length}
+                  className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer"
+                >
+                  {savingSectionKey === 'ALL' ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Check className="w-3.5 h-3.5" />
+                  )}
+                  <span>Enable All</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Sections Toggle List */}
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain space-y-2.5 pr-1">
+              {PORTAL_SECTION_DEFINITIONS.map((sec) => {
+                const status = portalSections[sec.key] || 'enabled';
+                const isThisSaving = savingSectionKey === sec.key || savingSectionKey === 'ALL';
+                const sectionIcon = (() => {
+                  switch (sec.key) {
+                    case 'notices':
+                      return <Bell className="w-4 h-4 text-blue-500" />;
+                    case 'marks':
+                      return <BookOpen className="w-4 h-4 text-[#8048A8] dark:text-[#D1A7FF]" />;
+                    case 'attendance':
+                      return <CalendarCheck className="w-4 h-4 text-[#F59E51]" />;
+                    case 'timetable':
+                      return <Clock className="w-4 h-4 text-[#8048A8] dark:text-[#D1A7FF]" />;
+                    case 'exam_dates':
+                      return <CalendarDays className="w-4 h-4 text-amber-500" />;
+                    case 'academic_calendar':
+                      return <CalendarRange className="w-4 h-4 text-teal-500" />;
+                    case 'events':
+                      return <Trophy className="w-4 h-4 text-amber-500" />;
+                    case 'faculty_directory':
+                      return <UserCheck className="w-4 h-4 text-indigo-500" />;
+                    case 'seating':
+                      return <Armchair className="w-4 h-4 text-purple-500" />;
+                    case 'assignments':
+                      return <ClipboardList className="w-4 h-4 text-violet-500" />;
+                    case 'semester_data':
+                      return <Layers className="w-4 h-4 text-cyan-500" />;
+                    case 'study_material':
+                      return <FolderOpen className="w-4 h-4 text-sky-500" />;
+                    case 'profile':
+                      return <User className="w-4 h-4 text-emerald-500" />;
+                    case 'settings':
+                      return <Settings className="w-4 h-4 text-slate-500 dark:text-slate-300" />;
+                  }
+                })();
+
+                return (
+                  <div
+                    key={sec.key}
+                    className={`p-3.5 rounded-2xl border transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                      status === 'enabled'
+                        ? 'bg-slate-50/70 dark:bg-[#13131B] border-slate-200/90 dark:border-[#242432]'
+                        : status === 'maintenance'
+                        ? 'bg-amber-50/50 dark:bg-[#17130D] border-amber-200/80 dark:border-amber-800/40'
+                        : 'bg-slate-100/70 dark:bg-[#0B0B10] border-slate-200/60 dark:border-[#1E1E28] opacity-80'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      <div className="w-9 h-9 rounded-xl bg-white dark:bg-[#1A1A24] border border-slate-200 dark:border-[#282836] flex items-center justify-center flex-shrink-0 shadow-2xs">
+                        {sectionIcon}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-bold text-slate-900 dark:text-white">
+                            {sec.label}
+                          </span>
+                          <span
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                              status === 'enabled'
+                                ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/40'
+                                : status === 'maintenance'
+                                ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800/40'
+                                : 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800/40'
+                            }`}
+                          >
+                            {status === 'enabled'
+                              ? 'Enabled'
+                              : status === 'maintenance'
+                              ? 'Maintenance'
+                              : 'Disabled'}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {sec.description}
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* 3-Option Segmented Selector: Enable | Maintenance | Disable */}
+                    <div
+                      role="group"
+                      aria-label={`Set status for ${sec.label}`}
+                      className="inline-flex items-center p-1 rounded-xl bg-white dark:bg-[#181822] border border-slate-200 dark:border-[#262634] gap-1 self-end sm:self-center flex-shrink-0"
+                    >
+                      <button
+                        type="button"
+                        disabled={isSavingPortalSections}
+                        onClick={() => handleSetPortalSectionStatus(sec.key, 'enabled')}
+                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer disabled:opacity-60 ${
+                          status === 'enabled'
+                            ? 'bg-emerald-600 text-white shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#22222E]'
+                        }`}
+                      >
+                        {isThisSaving && status === 'enabled' ? (
+                          <RefreshCw className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Eye className="w-3 h-3" />
+                        )}
+                        <span>Enable</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isSavingPortalSections}
+                        onClick={() => handleSetPortalSectionStatus(sec.key, 'maintenance')}
+                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer disabled:opacity-60 ${
+                          status === 'maintenance'
+                            ? 'bg-amber-500 text-slate-950 shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#22222E]'
+                        }`}
+                      >
+                        {isThisSaving && status === 'maintenance' ? (
+                          <RefreshCw className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Wrench className="w-3 h-3" />
+                        )}
+                        <span>Maintenance</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isSavingPortalSections}
+                        onClick={() => handleSetPortalSectionStatus(sec.key, 'disabled')}
+                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer disabled:opacity-60 ${
+                          status === 'disabled'
+                            ? 'bg-rose-600 text-white shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#22222E]'
+                        }`}
+                      >
+                        {isThisSaving && status === 'disabled' ? (
+                          <RefreshCw className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <EyeOff className="w-3 h-3" />
+                        )}
+                        <span>Disable</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Bottom Actions */}
+            <div className="pt-3 border-t border-slate-200/80 dark:border-[#222228] flex items-center justify-end flex-shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowPortalSectionsModal(false);
+                  setSectionActionMessage(null);
+                }}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1E1E26] transition-all cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* MODAL 9: Student Activity Timeline Viewer (Isolated & Fixed-Size) */}
+      <StudentActivityModal
+        student={activityModalStudent}
+        events={activityEvents}
+        isLoading={isLoadingActivity}
+        error={activityError}
+        onRefresh={handleOpenStudentActivity}
+        onClose={handleCloseStudentActivity}
+      />
+
+      {/* MODAL 10: Admin Live Notifications Manager */}
+      <AdminNotificationsModal
+        isOpen={showNotificationsModal}
+        adminEmail={adminUser?.email || APP_CONFIG.adminEmail}
+        onClose={() => setShowNotificationsModal(false)}
+        onCountChange={setNotificationsCount}
+      />
+
+      {/* MODAL 11: Admin Academic Calendar Manager */}
+      <AdminAcademicCalendarModal
+        isOpen={showAcademicCalendarModal}
+        initialSemester={activeCurrentSemester}
+        onClose={() => setShowAcademicCalendarModal(false)}
+      />
+
+      {/* MODAL 12: Admin Events & Competitions Manager */}
+      <AdminEventsModal
+        isOpen={showEventsModal}
+        onClose={() => setShowEventsModal(false)}
+      />
+
+      {/* MODAL 13: Admin Attendance Database Switcher (3 Schemes) */}
+      <AdminAttendanceDatabaseModal
+        isOpen={showAttendanceDbModal}
+        onClose={() => setShowAttendanceDbModal(false)}
+        onModeSaved={(mode) => setActiveAttendanceMode(mode)}
+      />
+
+      {/* MODAL 14: Admin Classes Status / Holiday Today / Semester Break Override */}
+      <AdminScheduleStatusModal
+        isOpen={showScheduleStatusModal}
+        currentSemester={activeCurrentSemester}
+        onClose={() => setShowScheduleStatusModal(false)}
+        onSaved={(mode) => setActiveScheduleMode(mode)}
+      />
+
+      {/* MODAL 15: Admin Faculty Directory Manager (Sem 1-8 Tabs) */}
+      <AdminFacultyDirectoryModal
+        isOpen={showFacultyDirectoryModal}
+        initialSemester={activeCurrentSemester}
+        onClose={() => setShowFacultyDirectoryModal(false)}
+      />
+
+      {/* MODAL 16: Admin Exam Seating Manager (PDF / Excel Upload -> Google Sheet) */}
+      <AdminSeatingModal
+        isOpen={showSeatingModal}
+        initialSemester={activeCurrentSemester}
+        students={allStudents}
+        onClose={() => setShowSeatingModal(false)}
+      />
+
+      {/* MODAL 17: Admin Assignments & Deadlines Manager (Sem 1-8 Tabs) */}
+      <AdminAssignmentsModal
+        isOpen={showAssignmentsModal}
+        initialSemester={activeCurrentSemester}
+        onClose={() => setShowAssignmentsModal(false)}
+      />
+
+      {/* MODAL 18: System Health & Sheet Connectivity Checker */}
+      <AdminSystemHealthModal
+        isOpen={showSystemHealthModal}
+        onClose={() => setShowSystemHealthModal(false)}
+      />
+
+      {/* MODAL 19: Portal Usage & Activity Statistics */}
+      <AdminAnalyticsModal
+        isOpen={showAnalyticsModal}
+        onClose={() => setShowAnalyticsModal(false)}
+      />
+
+      {/* Global Saving / Updating Overlay for inline Admin modals */}
+      <AdminSavingOverlay
+        isVisible={
+          isSavingTimetable ||
+          isSavingExam ||
+          isUpdatingNotice ||
+          isUploadingSemFiles ||
+          isSavingPortalSections ||
+          isUpdatingSemester ||
+          isUpdatingLock ||
+          Boolean(blockingUserId)
+        }
+        message={
+          isUploadingSemFiles
+            ? 'Uploading Semester Files...'
+            : isSavingTimetable
+            ? 'Saving Timetable...'
+            : isSavingExam
+            ? 'Updating Exam Schedule...'
+            : isUpdatingNotice
+            ? 'Updating Notice...'
+            : isSavingPortalSections
+            ? 'Updating Portal Sections...'
+            : isUpdatingSemester
+            ? 'Updating Current Semester...'
+            : isUpdatingLock
+            ? 'Updating Portal Lock...'
+            : 'Updating User Access...'
+        }
+      />
+
+      {/* MODAL 11: Current Semester Changer (Sem 1-8 + Google Sheets sync) */}
+      {showCurrentSemesterModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-900/55 dark:bg-black/75 backdrop-blur-[3px]"
+          onClick={() => setShowCurrentSemesterModal(false)}
+        >
+          <div
+            className="w-full max-w-4xl h-[86vh] sm:h-[640px] max-h-[92vh] bg-white dark:bg-[#0E0E14] border border-slate-200 dark:border-[#262632] rounded-2xl sm:rounded-3xl shadow-2xl p-4 sm:p-6 flex flex-col gap-3 sm:gap-4 overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200/80 dark:border-[#222228] flex-shrink-0">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-800/40 text-[#8048A8] dark:text-[#D1A7FF] flex items-center justify-center flex-shrink-0">
+                  <BookOpen className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="font-black text-sm sm:text-base text-slate-900 dark:text-white flex items-center gap-2">
+                    <span className="truncate">Change Current Semester</span>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-50 dark:bg-purple-950/40 text-[#8048A8] dark:text-[#D1A7FF] border border-purple-200 dark:border-purple-800/40 flex-shrink-0">
+                      Sem {activeCurrentSemester}
+                    </span>
+                  </h3>
+                  <p className="hidden sm:block text-xs text-slate-500 dark:text-slate-400 truncate">
+                    Select Semester 1–8 and sync directly to Google Sheets (Settings &amp; Student Profiles).
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCurrentSemesterModal(false)}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1A1A24] transition-colors cursor-pointer flex-shrink-0"
+              >
+                <XCircle className="w-5 h-5" />
+              </button>
+            </div>
+
+            {semesterActionMsg && (
+              <div
+                className={`p-3 rounded-xl border text-xs font-semibold flex items-center gap-2 flex-shrink-0 ${
+                  semesterActionMsg.isError
+                    ? 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800/40 text-rose-800 dark:text-rose-200'
+                    : 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/40 text-emerald-800 dark:text-emerald-200'
+                }`}
+              >
+                {semesterActionMsg.isError ? (
+                  <AlertTriangle className="w-4 h-4 text-rose-500 flex-shrink-0" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-500 flex-shrink-0" />
+                )}
+                <span>{semesterActionMsg.text}</span>
+              </div>
+            )}
+
+            {/* Scrollable Body */}
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain space-y-4 pr-1">
+              {/* Step 1: Select Semester 1 - 8 */}
+              <div className="space-y-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
+                  Select Semester (1 to 8)
+                </span>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  {[1, 2, 3, 4, 5, 6, 7, 8].map((sem) => {
+                    const yr = Math.ceil(sem / 2);
+                    const yrText = yr === 1 ? '1st Year' : yr === 2 ? '2nd Year' : yr === 3 ? '3rd Year' : '4th Year';
+                    const isSelected = selectedSemesterDraft === sem;
+                    return (
+                      <button
+                        key={sem}
+                        type="button"
+                        onClick={() => setSelectedSemesterDraft(sem)}
+                        className={`p-3 rounded-2xl border text-left transition-colors cursor-pointer ${
+                          isSelected
+                            ? 'bg-[#8048A8] border-[#8048A8] text-white shadow-sm'
+                            : 'bg-slate-50 dark:bg-[#13131B] border-slate-200 dark:border-[#242432] text-slate-900 dark:text-white hover:border-[#8048A8]/50'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-sm font-black">Sem {sem}</span>
+                          {isSelected && <CheckCircle2 className="w-4 h-4 flex-shrink-0" />}
+                        </div>
+                        <span
+                          className={`text-[11px] font-medium block mt-0.5 ${
+                            isSelected ? 'text-purple-100' : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          {yrText}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Step 2: Target Scope (All Students or Single Student) */}
+              <div className="space-y-2.5 pt-2 border-t border-slate-200/70 dark:border-[#20202A]">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Apply To
+                  </span>
+                  <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-[#15151D] border border-slate-200/80 dark:border-zinc-800 self-start sm:self-auto">
+                    <button
+                      type="button"
+                      onClick={() => setSemesterTargetUsn('ALL')}
+                      className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                        semesterTargetUsn === 'ALL'
+                          ? 'bg-white dark:bg-[#22222E] text-slate-900 dark:text-white shadow-xs'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      All Students ({allStudents.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (semesterTargetUsn === 'ALL' && allStudents.length > 0) {
+                          setSemesterTargetUsn(allStudents[0].usn.trim().toUpperCase());
+                        }
+                      }}
+                      className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                        semesterTargetUsn !== 'ALL'
+                          ? 'bg-white dark:bg-[#22222E] text-slate-900 dark:text-white shadow-xs'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      Specific Student
+                    </button>
+                  </div>
+                </div>
+
+                {semesterTargetUsn === 'ALL' ? (
+                  <div className="p-3.5 rounded-2xl bg-purple-50/70 dark:bg-purple-950/20 border border-purple-200/80 dark:border-purple-800/40 text-xs text-slate-700 dark:text-slate-300">
+                    This updates <strong>all {allStudents.length} student rows</strong> in the Profile Google Sheet (Semester &amp; Year columns) and saves <strong>Sem {selectedSemesterDraft}</strong> in Admin Settings.
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={semesterPickerSearch}
+                        onChange={(e) => setSemesterPickerSearch(e.target.value)}
+                        placeholder="Search student by name or USN..."
+                        className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-slate-300 dark:border-zinc-700 bg-white dark:bg-[#121218] text-slate-900 dark:text-white text-xs placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-[#8048A8]"
+                      />
+                    </div>
+                    <div className="max-h-48 overflow-y-auto overscroll-contain space-y-1.5 pr-1">
+                      {filteredSemesterStudents.map((st) => {
+                        const stUsn = st.usn.trim().toUpperCase();
+                        const isPicked = semesterTargetUsn === stUsn;
+                        return (
+                          <button
+                            key={st.usn}
+                            type="button"
+                            onClick={() => setSemesterTargetUsn(stUsn)}
+                            className={`w-full p-2.5 rounded-xl border text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                              isPicked
+                                ? 'bg-purple-50 dark:bg-purple-950/30 border-[#8048A8]'
+                                : 'bg-slate-50 dark:bg-[#121218] border-slate-200/80 dark:border-[#20202C] hover:border-slate-300 dark:hover:border-zinc-700'
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                                {st.name}
+                              </p>
+                              <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                                {st.usn}
+                              </span>
+                            </div>
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white dark:bg-[#1C1C26] border border-slate-200 dark:border-[#2A2A36] text-slate-600 dark:text-slate-300 flex-shrink-0">
+                              Sem {st.current_semester || 3}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Bottom Actions */}
+            <div className="pt-3 border-t border-slate-200/80 dark:border-[#222228] flex items-center justify-between gap-2 flex-shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowCurrentSemesterModal(false)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1E1E26] transition-colors cursor-pointer"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveCurrentSemester}
+                disabled={isUpdatingSemester}
+                className="px-4 py-2 rounded-xl bg-[#8048A8] hover:bg-[#6c3990] disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer"
+              >
+                {isUpdatingSemester ? (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    <span>Updating Sheets...</span>
+                  </>
+                ) : (
+                  <>
+                    <Save className="w-3.5 h-3.5" />
+                    <span>
+                      Save Sem {selectedSemesterDraft} ({semesterTargetUsn === 'ALL' ? 'All' : semesterTargetUsn})
+                    </span>
+                  </>
+                )}
               </button>
             </div>
           </div>

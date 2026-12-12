@@ -147,7 +147,63 @@ export function parseProfileCSV(csvText: string): Student[] {
   return students;
 }
 
+export interface StudentElectiveRecord {
+  usn: string;
+  name: string;
+  mdm: string;
+  oe: string;
+}
+
+const cleanElectiveCell = (v: string | undefined | null): string => {
+  const cleaned = cleanProfileValue(v);
+  return cleaned === 'NA' ? '' : cleaned;
+};
+
+/**
+ * Parse the 2nd tab (e.g. `sem3-MDM/OE`) of the Student Detail Sheet.
+ * Returns null when the CSV is not an MDM/OE sheet (for example, Google's default Tab-1 fallback).
+ */
+export function parseElectivesCSV(csvText: string): Map<string, StudentElectiveRecord> | null {
+  const rows = parseCSVRows(csvText);
+  if (rows.length < 2) return null;
+
+  const header = rows[0].map((h) =>
+    String(h || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '')
+  );
+
+  const usnCol = header.findIndex((h) => h === 'usn' || h.includes('rollno') || h.includes('usn'));
+  const mdmCol = header.findIndex((h) => h === 'mdm' || h.includes('multidisciplinary'));
+  const oeCol = header.findIndex((h) => h === 'oe' || h.includes('openelective'));
+  const nameCol = header.findIndex((h) => h === 'name' || h.includes('studentname'));
+
+  // Reject Tab-1 profile responses that lack MDM/OE columns
+  if (usnCol === -1 || (mdmCol === -1 && oeCol === -1)) {
+    return null;
+  }
+
+  const map = new Map<string, StudentElectiveRecord>();
+  for (let i = 1; i < rows.length; i++) {
+    const r = rows[i];
+    if (!r) continue;
+    const usn = String(r[usnCol] || '').trim().toUpperCase();
+    if (!usn || !/[A-Z]{2,4}\d/.test(usn)) continue;
+
+    map.set(usn, {
+      usn,
+      name: nameCol !== -1 ? cleanElectiveCell(r[nameCol]) : '',
+      mdm: mdmCol !== -1 ? cleanElectiveCell(r[mdmCol]) : '',
+      oe: oeCol !== -1 ? cleanElectiveCell(r[oeCol]) : '',
+    });
+  }
+
+  return map.size > 0 ? map : null;
+}
+
 const PROFILE_SESSION_KEY = 'student_portal_profile_cache';
+const electivesMemoryCache = new Map<number, { data: Map<string, StudentElectiveRecord>; ts: number }>();
+const ELECTIVES_CACHE_TTL_MS = 5 * 60 * 1000;
 
 // In-memory cache for loaded profile directory initialized from session storage
 let cachedProfileDirectory: Student[] = (() => {
@@ -257,6 +313,120 @@ export const profileService = {
         (s.google_email && s.google_email.toLowerCase() === cleanEmail)
     );
     return student || null;
+  },
+
+  /**
+   * Fetch MDM and OE elective subjects per USN from the 2nd tab (e.g. `sem3-MDM/OE`)
+   * of the Student Detail spreadsheet.
+   */
+  async fetchStudentElectives(
+    semester: number = 3,
+    forceRefresh = false
+  ): Promise<{
+    success: boolean;
+    data: Map<string, StudentElectiveRecord>;
+    tabName?: string;
+    error?: string;
+  }> {
+    if (!forceRefresh) {
+      const cached = electivesMemoryCache.get(semester);
+      if (cached && Date.now() - cached.ts < ELECTIVES_CACHE_TTL_MS) {
+        return { success: true, data: cached.data };
+      }
+    }
+
+    const spreadsheetId = PROFILE_SPREADSHEET_ID;
+    if (!spreadsheetId) {
+      return { success: false, data: new Map(), error: 'PROFILE_SPREADSHEET_ID not configured' };
+    }
+
+    const cacheBuster = forceRefresh ? `&_t=${Date.now()}` : '';
+    const tabCandidates = Array.from(
+      new Set([
+        `sem${semester}-MDM/OE`,
+        `sem${semester}-mdm./oe`,
+        `sem${semester}-mdm/oe`,
+        `SEM${semester}-MDM/OE`,
+        `Sem${semester}-MDM/OE`,
+        `sem${semester} mdm/oe`,
+        'MDM/OE',
+      ])
+    );
+
+    for (const tabName of tabCandidates) {
+      const encodedSheet = encodeURIComponent(tabName);
+      const endpoints = [
+        `https://docs.google.com/spreadsheets/d/${spreadsheetId}/gviz/tq?tqx=out:csv&sheet=${encodedSheet}${cacheBuster}`,
+        `/api/sheets-proxy/spreadsheets/d/${spreadsheetId}/gviz/tq?tqx=out:csv&sheet=${encodedSheet}${cacheBuster}`,
+      ];
+
+      for (const url of endpoints) {
+        try {
+          const res = await fetch(url);
+          if (!res.ok) continue;
+          const text = await res.text();
+          if (!text || text.length < 20 || text.includes('<!DOCTYPE html>')) continue;
+
+          const parsed = parseElectivesCSV(text);
+          if (parsed && parsed.size > 0) {
+            electivesMemoryCache.set(semester, { data: parsed, ts: Date.now() });
+            return { success: true, data: parsed, tabName };
+          }
+        } catch {
+          // Try next endpoint / tab candidate
+        }
+      }
+    }
+
+    const stale = electivesMemoryCache.get(semester)?.data;
+    if (stale && stale.size > 0) {
+      return { success: true, data: stale };
+    }
+    return {
+      success: false,
+      data: new Map(),
+      error: `Could not load sem${semester}-MDM/OE tab from Student Detail sheet.`,
+    };
+  },
+
+  /**
+   * Merge loaded MDM/OE records into a Student roster array without mutating the source objects.
+   */
+  mergeElectivesIntoRoster(
+    roster: Student[],
+    electivesMap: Map<string, StudentElectiveRecord>
+  ): Student[] {
+    if (!electivesMap || electivesMap.size === 0) return roster;
+    const seen = new Set<string>();
+    const merged: Student[] = roster.map((st) => {
+      const key = String(st.usn || '').trim().toUpperCase();
+      seen.add(key);
+      const el = electivesMap.get(key);
+      if (!el) return st;
+      return {
+        ...st,
+        name: st.name && st.name !== 'NA' ? st.name : el.name || st.name,
+        mdm: el.mdm,
+        oe: el.oe,
+      };
+    });
+
+    // Include any students listed in the MDM/OE tab even if not yet cached in Tab-1
+    electivesMap.forEach((el, usn) => {
+      if (seen.has(usn)) return;
+      merged.push({
+        student_id: usn,
+        usn,
+        google_email: `${usn.toLowerCase()}@student.college.edu`,
+        name: el.name || usn,
+        current_semester: 3,
+        college_year: '2nd Year',
+        mdm: el.mdm,
+        oe: el.oe,
+      });
+    });
+
+    return merged;
   },
 
   /**
