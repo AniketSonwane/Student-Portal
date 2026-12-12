@@ -9,10 +9,10 @@ const STORAGE_KEYS = {
   LAST_EVENT_AT: 'student_portal_activity_last_event_at',
 };
 
-const IDLE_FLUSH_MS = 30 * 1000; // Sync to Google Drive after 30s of inactivity
-const PERIODIC_SYNC_MS = 30 * 1000; // Periodic background sync while actively browsing
+const IDLE_FLUSH_MS = 15 * 1000; // Sync to Google Drive after 15s of inactivity
+const PERIODIC_SYNC_MS = 15 * 1000; // Periodic background sync while actively browsing
 const MAX_LOCAL_QUEUE = 200;
-const FLUSH_THRESHOLD = 10;
+const FLUSH_THRESHOLD = 5;
 const MAX_BATCH_EVENTS = 50;
 const MAX_KEEPALIVE_EVENTS = 25;
 const MAX_KEEPALIVE_BYTES = 45000; // Stay safely under browsers' 64 KB keepalive fetch limit
@@ -351,7 +351,8 @@ class StudentActivityTracker {
     if (currentQueue.length === 0) return;
 
     const scriptUrl = adminSheetService.getScriptUrl();
-    if (!scriptUrl) return;
+    const canUseProxy = typeof window !== 'undefined' && !import.meta.env.DEV;
+    if (!scriptUrl && !canUseProxy) return;
 
     this.isFlushing = true;
     this.clearIdleTimer();
@@ -410,37 +411,41 @@ class StudentActivityTracker {
 
           let synced = false;
           try {
-            const response = await fetch(scriptUrl, {
-              method: 'POST',
-              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-              body: payload,
-              keepalive,
-            });
-            if (keepalive) {
-              synced = true;
-            } else if (response.ok) {
-              const text = await response.text();
-              try {
-                const json = JSON.parse(text);
-                synced = json?.success !== false;
-              } catch {
+            if (scriptUrl) {
+              const response = await fetch(scriptUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                body: payload,
+                keepalive,
+              });
+              if (keepalive) {
                 synced = true;
+              } else if (response.ok) {
+                const text = await response.text();
+                try {
+                  const json = JSON.parse(text);
+                  synced = json?.success !== false;
+                } catch {
+                  synced = true;
+                }
               }
             }
           } catch {
-            if (!keepalive && typeof window !== 'undefined' && !window.location.hostname.includes('localhost')) {
-              try {
-                const proxyRes = await fetch('/.netlify/functions/admin-proxy', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: payload,
-                });
-                if (proxyRes.ok) {
-                  const pJson = await proxyRes.json();
-                  synced = pJson?.success !== false;
-                }
-              } catch {}
-            }
+            // Fall through to Netlify proxy
+          }
+
+          if (!synced && !keepalive && canUseProxy) {
+            try {
+              const proxyRes = await fetch('/api/admin-proxy', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: payload,
+              });
+              if (proxyRes.ok) {
+                const pJson = await proxyRes.json();
+                synced = pJson?.success !== false;
+              }
+            } catch {}
           }
 
           if (synced) {

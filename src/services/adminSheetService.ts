@@ -312,7 +312,7 @@ function parseBlockedUserRows(rows: any[][], requireHeader: boolean): BlockedUse
 
 
 const MAIN_GOOGLE_SCRIPT_URL =
-  'https://script.google.com/macros/s/AKfycbxvk9iAk3N0aTq337_sJIdBJgAWqWXJy8YWzSGGBRCD4hkKidtSRp2pKA6d2Z4Nuwh9KQ/exec';
+  'https://script.google.com/macros/s/AKfycbyv6WQLNP80abRPNASdB5oGcOZNGAbKw3fb5cx1MvGwsABM2NW2hhmnRR9Qw4iZCgml/exec';
 
 export const adminSheetService = {
   /**
@@ -2773,13 +2773,11 @@ export const adminSheetService = {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
         });
-        if (res.ok) {
-          const json = await res.json();
-          if (json.success !== false) {
-            synced = true;
-          } else {
-            lastError = json.error;
-          }
+        const json = await res.json().catch(() => null);
+        if (res.ok && json && json.success !== false) {
+          synced = true;
+        } else if (json?.error) {
+          lastError = json.error;
         }
       } catch (err: any) {
         lastError = err?.message;
@@ -2811,9 +2809,9 @@ export const adminSheetService = {
     }
 
     return {
-      success: synced || !scriptUrl,
+      success: synced,
       data: normalized,
-      error: !synced && scriptUrl ? lastError || 'Unable to save section settings. Please try again.' : undefined,
+      error: !synced ? lastError || 'Unable to save section settings to Google Sheets. Check Netlify environment variables.' : undefined,
     };
   },
 

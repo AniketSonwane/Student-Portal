@@ -682,7 +682,7 @@ export const ExamDatesPage: React.FC = () => {
           aria-modal="true"
         >
           <div
-            className="w-full max-w-lg bg-white dark:bg-[#0C0C12] border border-slate-200/90 dark:border-[#262634] rounded-3xl shadow-2xl p-5 sm:p-7 relative overflow-hidden transition-all max-h-[92vh] flex flex-col animate-modal-in card-sheen"
+            className="w-full max-w-lg bg-white dark:bg-[#0C0C12] border border-slate-200/90 dark:border-[#262634] rounded-3xl shadow-2xl p-5 sm:p-7 relative overflow-hidden transition-all max-h-[90dvh] flex flex-col animate-modal-in card-sheen"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Top Gradient Accent Bar */}

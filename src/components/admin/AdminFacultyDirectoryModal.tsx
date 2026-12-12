@@ -155,7 +155,7 @@ export const AdminFacultyDirectoryModal: React.FC<AdminFacultyDirectoryModalProp
     >
       <AdminSavingOverlay isVisible={isSaving} message="Updating Faculty Directory..." />
       <div
-        className="w-full max-w-4xl h-[88vh] sm:h-[660px] max-h-[92vh] bg-white dark:bg-[#0E0E14] border border-slate-200 dark:border-[#262632] rounded-2xl sm:rounded-3xl shadow-2xl p-4 sm:p-6 flex flex-col gap-3.5 overflow-hidden"
+        className="w-full max-w-4xl h-[86dvh] sm:h-[660px] max-h-[90dvh] bg-white dark:bg-[#0E0E14] border border-slate-200 dark:border-[#262632] rounded-2xl sm:rounded-3xl shadow-2xl p-4 sm:p-6 flex flex-col gap-3.5 overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}

@@ -489,7 +489,7 @@ export const TimetablePage: React.FC = () => {
           aria-modal="true"
         >
           <div
-            className="w-full max-w-5xl rounded-3xl border border-slate-200 dark:border-[#262634] bg-white/95 dark:bg-[#101016]/95 backdrop-blur-xl shadow-2xl p-4 sm:p-7 text-slate-900 dark:text-slate-100 max-h-[90vh] overflow-y-auto animate-modal-in card-sheen"
+            className="w-full max-w-5xl rounded-3xl border border-slate-200 dark:border-[#262634] bg-white/95 dark:bg-[#101016]/95 backdrop-blur-xl shadow-2xl p-4 sm:p-7 text-slate-900 dark:text-slate-100 max-h-[90dvh] overflow-y-auto animate-modal-in card-sheen"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Modal Card Header */}

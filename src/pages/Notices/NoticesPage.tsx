@@ -359,7 +359,7 @@ export const NoticesPage: React.FC = () => {
           onClick={() => setSelectedNotice(null)}
         >
           <div
-            className="w-full max-w-2xl max-h-[88vh] bg-white dark:bg-[#0E0E14] border border-slate-200 dark:border-[#282834] rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+            className="w-full max-w-2xl max-h-[86dvh] bg-white dark:bg-[#0E0E14] border border-slate-200 dark:border-[#282834] rounded-2xl shadow-2xl flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Modal Header */}
@@ -510,7 +510,7 @@ export const NoticesPage: React.FC = () => {
       {/* Document Preview Modal */}
       {previewDocument && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center p-2 sm:p-4 bg-black/80 backdrop-blur-sm animate-fade-in">
-          <div className="w-full max-w-4xl h-[88vh] bg-white dark:bg-[#0E0E14] border border-slate-200 dark:border-[#282834] rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+          <div className="w-full max-w-4xl h-[86dvh] bg-white dark:bg-[#0E0E14] border border-slate-200 dark:border-[#282834] rounded-2xl shadow-2xl flex flex-col overflow-hidden">
             {/* Modal Header */}
             <div className="px-3 sm:px-4 py-3 border-b border-slate-200 dark:border-[#22222A] flex items-center justify-between gap-2 sm:gap-3 bg-slate-50 dark:bg-[#121218]">
               <div className="flex items-center gap-2 min-w-0 flex-1">

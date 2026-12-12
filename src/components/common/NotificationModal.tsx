@@ -341,16 +341,16 @@ export const GlobalNotificationHost: React.FC = () => {
       {/* One-Time Post-Login Popup Modal */}
       {loginPopupNotif && (
         <div
-          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-900/60 dark:bg-black/75 backdrop-blur-sm animate-fade-in"
+          className="fixed inset-0 z-[60] flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 dark:bg-black/75 backdrop-blur-sm animate-fade-in"
           onClick={() => dismissLoginPopup(false)}
         >
           <div
-            className="w-full max-w-md bg-white dark:bg-[#111119] border border-slate-200 dark:border-[#2B2B3B] rounded-3xl shadow-2xl overflow-hidden animate-fade-in"
+            className="w-full max-w-md max-h-[88dvh] bg-white dark:bg-[#111119] border border-slate-200 dark:border-[#2B2B3B] rounded-2xl sm:rounded-3xl shadow-2xl overflow-hidden flex flex-col animate-fade-in"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="h-1.5 w-full bg-gradient-to-r from-[#8048A8] via-[#B47EDE] to-[#F8D299]" />
+            <div className="h-1.5 w-full bg-gradient-to-r from-[#8048A8] via-[#B47EDE] to-[#F8D299] flex-shrink-0" />
 
-            <div className="p-5 sm:p-6 space-y-4">
+            <div className="p-4 sm:p-6 space-y-3.5 sm:space-y-4 overflow-y-auto overscroll-contain">
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div className="w-10 h-10 rounded-2xl bg-purple-50 dark:bg-purple-950/50 border border-purple-200 dark:border-purple-800/40 flex items-center justify-center flex-shrink-0">
@@ -436,25 +436,27 @@ export const GlobalNotificationHost: React.FC = () => {
           onClick={() => setIsOpen(false)}
         >
           <div
-            className="w-full sm:max-w-xl h-[86vh] sm:h-[600px] max-h-[92vh] bg-white dark:bg-[#0E0E14] border-t sm:border border-slate-200 dark:border-[#262632] rounded-t-3xl sm:rounded-3xl shadow-2xl p-4 sm:p-6 flex flex-col gap-3.5 overflow-hidden"
+            className="w-full sm:max-w-xl h-[82dvh] sm:h-[600px] max-h-[88dvh] sm:max-h-[90dvh] bg-white dark:bg-[#0E0E14] border-t sm:border border-slate-200 dark:border-[#262632] rounded-t-3xl sm:rounded-3xl shadow-2xl p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:p-6 flex flex-col gap-3 sm:gap-3.5 overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
+            {/* Mobile Drag Handle */}
+            <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-zinc-700 mx-auto -mt-1 mb-0.5 sm:hidden flex-shrink-0" />
             {/* Header */}
-            <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200/80 dark:border-[#222228] flex-shrink-0">
+            <div className="flex items-center justify-between gap-2 pb-2.5 sm:pb-3 border-b border-slate-200/80 dark:border-[#222228] flex-shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-800/40 text-[#8048A8] dark:text-[#D1A7FF] flex items-center justify-center flex-shrink-0">
+                <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-800/40 text-[#8048A8] dark:text-[#D1A7FF] flex items-center justify-center flex-shrink-0">
                   <Bell className="w-4 h-4" />
                 </div>
                 <div className="min-w-0">
-                  <h3 className="font-black text-base text-slate-900 dark:text-white flex items-center gap-2">
-                    <span>Notifications</span>
+                  <h3 className="font-black text-sm sm:text-base text-slate-900 dark:text-white flex items-center gap-2">
+                    <span className="truncate">Notifications</span>
                     {unreadCount > 0 && (
-                      <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-rose-600 text-white">
+                      <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-rose-600 text-white flex-shrink-0">
                         {unreadCount} new
                       </span>
                     )}
                   </h3>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                     Notices, study files, exam dates &amp; admin alerts
                   </p>
                 </div>
@@ -530,7 +532,7 @@ export const GlobalNotificationHost: React.FC = () => {
                   className="px-2.5 py-1.5 rounded-xl text-[11px] font-semibold text-[#8048A8] dark:text-[#D1A7FF] hover:bg-purple-50 dark:hover:bg-purple-950/30 flex items-center gap-1 whitespace-nowrap cursor-pointer flex-shrink-0"
                 >
                   <CheckCheck className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Mark all read</span>
+                  <span>Mark read</span>
                 </button>
               )}
             </div>

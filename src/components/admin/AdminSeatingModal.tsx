@@ -460,7 +460,7 @@ export const AdminSeatingModal: React.FC<AdminSeatingModalProps> = ({
     >
       <AdminSavingOverlay isVisible={isSaving} message="Updating Exam Seating..." />
       <div
-        className="w-full max-w-5xl h-[90vh] sm:h-[680px] max-h-[92vh] bg-white dark:bg-[#0E0E14] border border-slate-200 dark:border-[#262632] rounded-2xl sm:rounded-3xl shadow-2xl p-4 sm:p-6 flex flex-col gap-3.5 overflow-hidden"
+        className="w-full max-w-5xl h-[90vh] sm:h-[680px] max-h-[90dvh] bg-white dark:bg-[#0E0E14] border border-slate-200 dark:border-[#262632] rounded-2xl sm:rounded-3xl shadow-2xl p-4 sm:p-6 flex flex-col gap-3.5 overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}

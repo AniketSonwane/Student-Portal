@@ -69,6 +69,15 @@ export const StudentActivityModal: React.FC<StudentActivityModalProps> = React.m
       }
     }, [student?.usn]);
 
+    // Auto-refresh live activity every 15s while modal is open
+    React.useEffect(() => {
+      if (!student) return;
+      const timer = window.setInterval(() => {
+        onRefresh(student);
+      }, 15000);
+      return () => window.clearInterval(timer);
+    }, [student, onRefresh]);
+
     const activitySummary = useMemo(() => {
       const sessionSet = new Set<string>();
       const sectionCounts: Record<string, number> = {};
@@ -208,7 +217,7 @@ export const StudentActivityModal: React.FC<StudentActivityModalProps> = React.m
         onClick={onClose}
       >
         <div
-          className="w-full max-w-4xl h-[86vh] sm:h-[640px] max-h-[92vh] bg-white dark:bg-[#0E0E14] border border-slate-200 dark:border-[#262632] rounded-2xl sm:rounded-3xl shadow-2xl p-4 sm:p-6 flex flex-col gap-3 sm:gap-4 overflow-hidden"
+          className="w-full max-w-4xl h-[84dvh] sm:h-[640px] max-h-[90dvh] bg-white dark:bg-[#0E0E14] border border-slate-200 dark:border-[#262632] rounded-2xl sm:rounded-3xl shadow-2xl p-4 sm:p-6 flex flex-col gap-3 sm:gap-4 overflow-hidden"
           onClick={(e) => e.stopPropagation()}
         >
           {/* Header (Fixed Height) */}

@@ -159,7 +159,7 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = React.memo(
     return (
       <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-900/55 dark:bg-black/75 backdrop-blur-[3px]" onClick={onClose}>
         <div
-          className="w-full max-w-2xl h-[86vh] sm:h-[650px] max-h-[92vh] bg-white dark:bg-[#0E0E14] border border-slate-200 dark:border-[#262632] rounded-3xl shadow-2xl p-4 sm:p-6 flex flex-col gap-3.5 overflow-hidden"
+          className="w-full max-w-2xl h-[84dvh] sm:h-[650px] max-h-[90dvh] bg-white dark:bg-[#0E0E14] border border-slate-200 dark:border-[#262632] rounded-3xl shadow-2xl p-4 sm:p-6 flex flex-col gap-3.5 overflow-hidden"
           onClick={(e) => e.stopPropagation()}
         >
           {/* Header */}

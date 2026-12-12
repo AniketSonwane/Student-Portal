@@ -71,7 +71,7 @@ export const Modal: React.FC<ModalProps> = ({
             <X className="w-4 h-4" />
           </button>
         </div>
-        <div className="p-3 sm:p-7 max-h-[84vh] sm:max-h-[86vh] overflow-y-auto touch-pan-y">{children}</div>
+        <div className="p-3 sm:p-7 max-h-[84vh] sm:max-h-[84dvh] overflow-y-auto touch-pan-y">{children}</div>
       </div>
     </div>
   );

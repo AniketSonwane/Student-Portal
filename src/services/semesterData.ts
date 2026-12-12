@@ -241,7 +241,7 @@ export const semesterDataService = {
       envTimetable,
       storedAdmin,
       storedTimetable,
-      'https://script.google.com/macros/s/AKfycbxvk9iAk3N0aTq337_sJIdBJgAWqWXJy8YWzSGGBRCD4hkKidtSRp2pKA6d2Z4Nuwh9KQ/exec',
+      'https://script.google.com/macros/s/AKfycbyv6WQLNP80abRPNASdB5oGcOZNGAbKw3fb5cx1MvGwsABM2NW2hhmnRR9Qw4iZCgml/exec',
     ].forEach((u) => {
       const clean = u.trim();
       if (clean && clean.startsWith('https://script.google.com') && !urls.includes(clean)) {

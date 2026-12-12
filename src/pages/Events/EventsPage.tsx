@@ -396,7 +396,7 @@ export const EventsPage: React.FC = () => {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg max-h-[88vh] bg-white dark:bg-[#0E0E14] border border-slate-200 dark:border-[#262632] rounded-2xl sm:rounded-3xl shadow-2xl p-5 sm:p-6 flex flex-col gap-4 overflow-hidden animate-modal-in"
+            className="w-full max-w-lg max-h-[86dvh] bg-white dark:bg-[#0E0E14] border border-slate-200 dark:border-[#262632] rounded-2xl sm:rounded-3xl shadow-2xl p-5 sm:p-6 flex flex-col gap-4 overflow-hidden animate-modal-in"
           >
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0 space-y-1">

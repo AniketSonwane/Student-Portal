@@ -160,7 +160,7 @@ export const AdminEventsModal: React.FC<AdminEventsModalProps> = ({ isOpen, onCl
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-4xl h-[86vh] sm:h-[640px] max-h-[92vh] bg-white dark:bg-[#0E0E14] border border-slate-200 dark:border-[#262632] rounded-2xl sm:rounded-3xl shadow-2xl p-4 sm:p-6 flex flex-col gap-3 sm:gap-4 overflow-hidden"
+        className="w-full max-w-4xl h-[84dvh] sm:h-[640px] max-h-[90dvh] bg-white dark:bg-[#0E0E14] border border-slate-200 dark:border-[#262632] rounded-2xl sm:rounded-3xl shadow-2xl p-4 sm:p-6 flex flex-col gap-3 sm:gap-4 overflow-hidden"
       >
         {/* Header */}
         <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-200 dark:border-[#202028]">
