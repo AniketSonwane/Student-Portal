@@ -270,19 +270,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
     window.addEventListener('storage', handleStorage);
 
-    // Real-time mobile wake-up: force refresh notifications when device regains network or wakes up
+    // Real-time mobile wake-up: force refresh notifications & lock state when device regains network or wakes up
     const handleOnlineOrWake = () => {
-      if (authService.getCurrentStudent() && (!document.visibilityState || document.visibilityState === 'visible')) {
-        void notificationService.fetchNotifications(true);
+      if (!document.visibilityState || document.visibilityState === 'visible') {
+        checkPortalLock(true);
+        if (authService.getCurrentStudent()) {
+          void notificationService.fetchNotifications(true);
+        }
       }
     };
     window.addEventListener('online', handleOnlineOrWake);
     document.addEventListener('visibilitychange', handleOnlineOrWake);
 
-    // Periodic live lock, block, sections, and notifications sync (paused naturally in service if throttled)
+    // Periodic live lock, block, sections, and notifications sync (every 20s while tab is visible)
     const lockTimer = setInterval(() => {
-      checkPortalLock(true);
-    }, 3000);
+      if (!document.visibilityState || document.visibilityState === 'visible') {
+        checkPortalLock(true);
+      }
+    }, 20000);
 
     return () => {
       clearInterval(lockTimer);

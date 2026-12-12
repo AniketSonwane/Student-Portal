@@ -1074,17 +1074,16 @@ export const adminSheetService = {
     const adminSheetId = ADMIN_SPREADSHEET_ID;
     const scriptUrl = this.getScriptUrl();
 
-    // 1. When forced, query Apps Script Web App (or Netlify proxy) directly for zero-cache spreadsheet read
+    // 1. When forced, query Apps Script Web App directly first (zero Netlify compute), falling back to proxy only if needed
     if (force && (scriptUrl || (typeof window !== 'undefined' && !import.meta.env.DEV))) {
       const endpoints: string[] = [];
-      if (typeof window !== 'undefined' && !import.meta.env.DEV) {
-        endpoints.push(
-          `/api/admin-proxy?action=GET_BLOCKED_USERS&spreadsheetId=${encodeURIComponent(adminSheetId)}&_cb=${now}`
-        );
-      }
       if (scriptUrl) {
         endpoints.push(
           `${scriptUrl}${scriptUrl.includes('?') ? '&' : '?'}action=GET_BLOCKED_USERS&spreadsheetId=${encodeURIComponent(adminSheetId)}&_cb=${now}`
+        );
+      } else if (typeof window !== 'undefined' && !import.meta.env.DEV) {
+        endpoints.push(
+          `/api/admin-proxy?action=GET_BLOCKED_USERS&spreadsheetId=${encodeURIComponent(adminSheetId)}&_cb=${now}`
         );
       }
 
@@ -2674,17 +2673,16 @@ export const adminSheetService = {
     const adminSheetId = ADMIN_SPREADSHEET_ID;
     const scriptUrl = this.getScriptUrl();
 
-    // 1. Zero-cache Apps Script / proxy fetch when forced
+    // 1. Zero-cache Apps Script fetch directly first (zero Netlify compute); only use proxy if no scriptUrl is set
     if (force && (scriptUrl || (typeof window !== 'undefined' && !import.meta.env.DEV))) {
       const endpoints: string[] = [];
-      if (typeof window !== 'undefined' && !import.meta.env.DEV) {
-        endpoints.push(
-          `/api/admin-proxy?action=GET_PORTAL_SECTIONS&spreadsheetId=${encodeURIComponent(adminSheetId)}&_cb=${now}`
-        );
-      }
       if (scriptUrl) {
         endpoints.push(
           `${scriptUrl}${scriptUrl.includes('?') ? '&' : '?'}action=GET_PORTAL_SECTIONS&spreadsheetId=${encodeURIComponent(adminSheetId)}&_cb=${now}`
+        );
+      } else if (typeof window !== 'undefined' && !import.meta.env.DEV) {
+        endpoints.push(
+          `/api/admin-proxy?action=GET_PORTAL_SECTIONS&spreadsheetId=${encodeURIComponent(adminSheetId)}&_cb=${now}`
         );
       }
 

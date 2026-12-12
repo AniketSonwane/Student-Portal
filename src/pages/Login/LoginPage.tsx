@@ -50,12 +50,6 @@ export const LoginPage: React.FC = () => {
 
     checkPortalLock(true);
     profileService.fetchAllStudents(false);
-
-    // Poll live lock status every 3 seconds while on login screen so maintenance activates instantly
-    const interval = setInterval(() => {
-      checkPortalLock(true);
-    }, 3000);
-    return () => clearInterval(interval);
   }, []);
 
   // Initialize Google Identity Services if client ID is configured
