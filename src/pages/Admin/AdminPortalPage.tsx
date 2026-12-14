@@ -47,6 +47,7 @@ import {
   CalendarOff,
   ChevronDown,
   Armchair,
+  Award,
   BarChart3,
   ClipboardList,
 } from 'lucide-react';
@@ -86,6 +87,7 @@ import { AdminSeatingModal } from '../../components/admin/AdminSeatingModal';
 import { AdminAssignmentsModal } from '../../components/admin/AdminAssignmentsModal';
 import { AdminSystemHealthModal } from '../../components/admin/AdminSystemHealthModal';
 import { AdminAnalyticsModal } from '../../components/admin/AdminAnalyticsModal';
+import { AdminMarksFinderModal } from '../../components/admin/AdminMarksFinderModal';
 import { AdminSavingOverlay } from '../../components/admin/AdminSavingOverlay';
 import { ATTENDANCE_SCHEME_OPTIONS, AttendanceSheetMode } from '../../types/attendance';
 import { ScheduleOverrideMode } from '../../types/admin';
@@ -148,6 +150,7 @@ export const AdminPortalPage: React.FC = () => {
   const [showAssignmentsModal, setShowAssignmentsModal] = useState(false);
   const [showSystemHealthModal, setShowSystemHealthModal] = useState(false);
   const [showAnalyticsModal, setShowAnalyticsModal] = useState(false);
+  const [showMarksFinderModal, setShowMarksFinderModal] = useState(false);
   const [activeAttendanceMode, setActiveAttendanceMode] = useState<AttendanceSheetMode>(() =>
     adminSheetService.getAttendanceDatabaseConfig().activeMode
   );
@@ -189,6 +192,8 @@ export const AdminPortalPage: React.FC = () => {
   const [isSubmittingBlock, setIsSubmittingBlock] = useState(false);
   const [isUnblockingUserId, setIsUnblockingUserId] = useState<string | null>(null);
   const [blockActionMessage, setBlockActionMessage] = useState<string | null>(null);
+  const [selectedBlockIds, setSelectedBlockIds] = useState<string[]>([]);
+  const [bulkBlockReason, setBulkBlockReason] = useState('Blocked by administrator');
 
   // Semester Data Files Upload State
   const [semDataUploadSemester, setSemDataUploadSemester] = useState<number>(3);
@@ -1857,6 +1862,59 @@ export const AdminPortalPage: React.FC = () => {
     }
   };
 
+  const toggleSelectBlockId = (id: string) => {
+    setSelectedBlockIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const handleBulkBlockSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targets = displayBlockUsers.filter(
+      (st) => !st.isBlocked && selectedBlockIds.includes(st.id)
+    );
+    if (targets.length === 0) return;
+
+    setIsSubmittingBlock(true);
+    setBlockActionMessage(null);
+    const reason = bulkBlockReason.trim() || 'Blocked by administrator';
+    const actor = adminUser?.email || 'Administrator';
+    let successCount = 0;
+    let lastError = '';
+
+    try {
+      for (const st of targets) {
+        const res = await adminSheetService.blockUser({
+          userId: st.id,
+          studentName: st.name,
+          email: st.email || undefined,
+          reason,
+          blockedBy: actor,
+        });
+        if (res.success) {
+          successCount++;
+        } else if (res.error) {
+          lastError = res.error;
+        }
+      }
+
+      setBlockedUsers(adminSheetService.getBlockedUsers());
+      setStats(adminSheetService.getAdminStats());
+      setSelectedBlockIds([]);
+      if (successCount === targets.length) {
+        showTemporaryBlockMessage(`Blocked ${successCount} user(s) successfully.`);
+      } else if (successCount > 0) {
+        setBlockActionMessage(
+          `Blocked ${successCount} of ${targets.length} users. ${lastError ? `Error: ${lastError}` : ''}`
+        );
+      } else {
+        setBlockActionMessage(`Error: ${lastError || 'Failed to block selected users'}`);
+      }
+    } finally {
+      setIsSubmittingBlock(false);
+    }
+  };
+
 
 
 
@@ -2241,11 +2299,11 @@ export const AdminPortalPage: React.FC = () => {
               </h2>
             </div>
             <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-[#1A1A24] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-[#2A2A36]">
-              17 Tools
+              18 Tools
             </span>
           </div>
 
-          {/* 15 Primary Tool Cards (5 even rows of 3 on desktop) */}
+          {/* 18 Tool Cards (6 even rows of 3 on desktop) */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
             {/* 1. Class Timetable */}
             <div className="min-w-0 rounded-2xl border border-slate-200/90 dark:border-[#22222E] bg-white dark:bg-[#111116] p-4 flex flex-col justify-between gap-3.5 shadow-xs hover:border-[#8048A8]/50 transition-colors">
@@ -2623,10 +2681,7 @@ export const AdminPortalPage: React.FC = () => {
                 <span>Switch Sheet</span>
               </button>
             </div>
-          </div>
 
-          {/* Balanced 2-column Diagnostics & Statistics Row */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4 mt-3 sm:mt-4">
             {/* 16. System Health & Sheet Connectivity Checker */}
             <div className="min-w-0 rounded-2xl border border-slate-200/90 dark:border-[#22222E] bg-white dark:bg-[#111116] p-4 flex flex-col justify-between gap-3.5 shadow-xs hover:border-[#8048A8]/50 transition-colors">
               <div className="flex items-center justify-between gap-2">
@@ -2674,6 +2729,31 @@ export const AdminPortalPage: React.FC = () => {
               >
                 <BarChart3 className="w-3.5 h-3.5" />
                 <span>View Statistics</span>
+              </button>
+            </div>
+
+            {/* 18. Marks Finder & Subject Toppers */}
+            <div className="min-w-0 rounded-2xl border border-slate-200/90 dark:border-[#22222E] bg-white dark:bg-[#111116] p-4 flex flex-col justify-between gap-3.5 shadow-xs hover:border-[#8048A8]/50 transition-colors">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-6 h-6 rounded-lg bg-[#8048A8] text-white flex items-center justify-center text-[11px] font-black flex-shrink-0">
+                    18
+                  </span>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                    Marks Finder
+                  </h3>
+                </div>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-100/80 dark:bg-purple-950/40 text-[#8048A8] dark:text-[#D1A7FF] border border-purple-200 dark:border-purple-800/40 whitespace-nowrap flex-shrink-0">
+                  Sem 1–8
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowMarksFinderModal(true)}
+                className="w-full py-2.5 px-3 rounded-xl bg-[#8048A8] hover:bg-[#6e3796] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+              >
+                <Award className="w-3.5 h-3.5" />
+                <span>Find Marks</span>
               </button>
             </div>
           </div>
@@ -5711,7 +5791,7 @@ export const AdminPortalPage: React.FC = () => {
 
             {/* Users List Area */}
             <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain space-y-3 pr-1">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
                   <span>All Users</span>
                   <span className="text-[11px] text-slate-500 font-normal">
@@ -5719,18 +5799,80 @@ export const AdminPortalPage: React.FC = () => {
                   </span>
                   {isLoadingBlockedUsers && <RefreshCw className="w-3 h-3 text-rose-500 animate-spin" />}
                 </h4>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowManualBlockRow((prev) => !prev);
-                    setBlockingUserId(null);
-                  }}
-                  className="px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-400 text-xs font-bold flex items-center gap-1 transition-all cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>{showManualBlockRow ? 'Cancel' : 'Block Custom ID'}</span>
-                </button>
+                <div className="flex items-center gap-1.5">
+                  {displayBlockUsers.some((st) => !st.isBlocked) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const unblockedIds = displayBlockUsers
+                          .filter((st) => !st.isBlocked)
+                          .map((st) => st.id);
+                        const allSelected =
+                          unblockedIds.length > 0 &&
+                          unblockedIds.every((id) => selectedBlockIds.includes(id));
+                        setSelectedBlockIds(allSelected ? [] : unblockedIds);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-[#1B1B24] dark:hover:bg-[#242430] text-slate-700 dark:text-slate-300 text-xs font-bold transition-all cursor-pointer"
+                    >
+                      {displayBlockUsers
+                        .filter((st) => !st.isBlocked)
+                        .every((st) => selectedBlockIds.includes(st.id)) &&
+                      selectedBlockIds.length > 0
+                        ? 'Clear Selection'
+                        : 'Select All Active'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowManualBlockRow((prev) => !prev);
+                      setBlockingUserId(null);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-400 text-xs font-bold flex items-center gap-1 transition-all cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{showManualBlockRow ? 'Cancel' : 'Block Custom ID'}</span>
+                  </button>
+                </div>
               </div>
+
+              {/* Bulk Block Bar (visible when 1+ active users selected) */}
+              {selectedBlockIds.length > 0 && (
+                <form
+                  onSubmit={handleBulkBlockSubmit}
+                  className="p-3 rounded-2xl border border-rose-300 dark:border-rose-800/60 bg-rose-50/70 dark:bg-[#1E1014]/90 flex flex-col sm:flex-row sm:items-center gap-2.5 shadow-sm"
+                >
+                  <div className="flex items-center gap-2 flex-1 min-w-0">
+                    <span className="text-[11px] font-black px-2 py-0.5 rounded-full bg-rose-600 text-white whitespace-nowrap">
+                      {selectedBlockIds.length} Selected
+                    </span>
+                    <input
+                      type="text"
+                      value={bulkBlockReason}
+                      onChange={(e) => setBulkBlockReason(e.target.value)}
+                      placeholder="Reason for blocking selected users..."
+                      className="flex-1 min-w-0 px-2.5 py-1.5 rounded-xl border border-rose-200 dark:border-zinc-700 bg-white dark:bg-[#121218] text-slate-900 dark:text-white text-xs"
+                    />
+                  </div>
+                  <div className="flex items-center gap-1.5 flex-shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedBlockIds([])}
+                      className="px-2.5 py-1.5 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-zinc-800 cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={isSubmittingBlock}
+                      className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-xs cursor-pointer disabled:opacity-50"
+                    >
+                      <UserX className="w-3.5 h-3.5" />
+                      <span>Block ({selectedBlockIds.length})</span>
+                    </button>
+                  </div>
+                </form>
+              )}
 
               {/* Collapsible Manual Block Form */}
               {showManualBlockRow && (
@@ -5881,16 +6023,29 @@ export const AdminPortalPage: React.FC = () => {
                     }
 
                     const unblockKey = st.blockedInfo?.userId || st.id;
+                    const isSelectedForBlock = !st.isBlocked && selectedBlockIds.includes(st.id);
                     return (
                       <div
                         key={st.id}
                         className={`p-3.5 rounded-2xl border transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs ${
                           st.isBlocked
                             ? 'border-rose-300 dark:border-rose-900/60 bg-rose-50/20 dark:bg-[#180F12]'
+                            : isSelectedForBlock
+                            ? 'border-rose-400 dark:border-rose-700 bg-rose-50/40 dark:bg-[#1C1015]'
                             : 'border-slate-200/90 dark:border-[#22222E] bg-white dark:bg-[#121218] hover:border-slate-300 dark:hover:border-zinc-700'
                         }`}
                       >
-                        <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                          {!st.isBlocked && (
+                            <input
+                              type="checkbox"
+                              checked={isSelectedForBlock}
+                              onChange={() => toggleSelectBlockId(st.id)}
+                              aria-label={`Select ${st.name} (${st.id}) to block`}
+                              className="mt-1 w-4 h-4 rounded border-slate-300 dark:border-zinc-700 text-rose-600 focus:ring-rose-500 cursor-pointer flex-shrink-0"
+                            />
+                          )}
+                          <div className="min-w-0 flex-1 space-y-1">
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="font-mono text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-100 dark:bg-[#1A1A24] text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-zinc-800">
                               {st.id}
@@ -5940,6 +6095,7 @@ export const AdminPortalPage: React.FC = () => {
                               </>
                             )}
                           </div>
+                        </div>
                         </div>
 
                         <div className="flex items-center gap-2 self-end sm:self-center flex-shrink-0">
@@ -6308,6 +6464,14 @@ export const AdminPortalPage: React.FC = () => {
         onClose={() => setShowAnalyticsModal(false)}
       />
 
+      {/* MODAL 20: Marks Finder & Subject Toppers */}
+      <AdminMarksFinderModal
+        isOpen={showMarksFinderModal}
+        initialSemester={activeCurrentSemester}
+        students={allStudents}
+        onClose={() => setShowMarksFinderModal(false)}
+      />
+
       {/* Global Saving / Updating Overlay for inline Admin modals */}
       <AdminSavingOverlay
         isVisible={
@@ -6318,7 +6482,8 @@ export const AdminPortalPage: React.FC = () => {
           isSavingPortalSections ||
           isUpdatingSemester ||
           isUpdatingLock ||
-          Boolean(blockingUserId)
+          isSubmittingBlock ||
+          Boolean(isUnblockingUserId)
         }
         message={
           isUploadingSemFiles

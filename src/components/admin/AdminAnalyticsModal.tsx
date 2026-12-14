@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   BarChart3,
   Download,
   Layers,
+  LogIn,
   RefreshCw,
   Search,
   Smartphone,
@@ -13,13 +14,24 @@ import {
   ActivityAnalyticsData,
   activityAnalyticsService,
 } from '../../services/activityAnalyticsService';
+import { adminSheetService } from '../../services/adminSheetService';
+import { LoginLog } from '../../types/admin';
 
 interface AdminAnalyticsModalProps {
   isOpen: boolean;
   onClose: () => void;
 }
 
-type AnalyticsTab = 'sections' | 'downloads' | 'searches' | 'students';
+type AnalyticsTab = 'sections' | 'downloads' | 'searches' | 'logins' | 'students';
+
+interface UserLoginStat {
+  key: string;
+  usn: string;
+  name: string;
+  email: string;
+  loginCount: number;
+  lastLoginAt: string;
+}
 
 export const AdminAnalyticsModal: React.FC<AdminAnalyticsModalProps> = ({
   isOpen,
@@ -28,6 +40,7 @@ export const AdminAnalyticsModal: React.FC<AdminAnalyticsModalProps> = ({
   const [daysWindow, setDaysWindow] = useState<number>(30);
   const [activeTab, setActiveTab] = useState<AnalyticsTab>('sections');
   const [data, setData] = useState<ActivityAnalyticsData | null>(null);
+  const [loginLogs, setLoginLogs] = useState<LoginLog[]>(() => adminSheetService.getLogs());
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -35,11 +48,19 @@ export const AdminAnalyticsModal: React.FC<AdminAnalyticsModalProps> = ({
     setIsLoading(true);
     setError(null);
     try {
-      const res = await activityAnalyticsService.fetchAnalytics(days);
+      const [res, adminRes] = await Promise.all([
+        activityAnalyticsService.fetchAnalytics(days),
+        adminSheetService.fetchFromGviz().catch(() => null),
+      ]);
       if (res.success && res.data) {
         setData(res.data);
       } else {
         setError(res.error || 'Failed to load analytics.');
+      }
+      if (adminRes?.logs) {
+        setLoginLogs(adminRes.logs);
+      } else {
+        setLoginLogs(adminSheetService.getLogs());
       }
     } finally {
       setIsLoading(false);
@@ -52,12 +73,47 @@ export const AdminAnalyticsModal: React.FC<AdminAnalyticsModalProps> = ({
     }
   }, [isOpen, daysWindow]);
 
+  const topLogins = useMemo<UserLoginStat[]>(() => {
+    const cutoffMs = daysWindow > 0 ? Date.now() - daysWindow * 24 * 60 * 60 * 1000 : 0;
+    const map = new Map<string, UserLoginStat>();
+
+    for (const log of loginLogs) {
+      if (log.status && log.status !== 'SUCCESS') continue;
+      const tsMs = log.timestamp ? new Date(log.timestamp).getTime() : 0;
+      if (cutoffMs && tsMs && tsMs < cutoffMs) continue;
+
+      const usn = String(log.usn || '').trim().toUpperCase();
+      const email = String(log.email || '').trim();
+      const key = usn || email.toLowerCase();
+      if (!key) continue;
+
+      const existing = map.get(key) || {
+        key,
+        usn: usn || '—',
+        name: String(log.student_name || '').trim(),
+        email,
+        loginCount: 0,
+        lastLoginAt: log.timestamp || '',
+      };
+      existing.loginCount++;
+      if (!existing.name && log.student_name) existing.name = String(log.student_name).trim();
+      if (!existing.email && email) existing.email = email;
+      if (log.timestamp && (!existing.lastLoginAt || new Date(log.timestamp).getTime() > new Date(existing.lastLoginAt).getTime())) {
+        existing.lastLoginAt = log.timestamp;
+      }
+      map.set(key, existing);
+    }
+
+    return Array.from(map.values()).sort((a, b) => b.loginCount - a.loginCount);
+  }, [loginLogs, daysWindow]);
+
   if (!isOpen) return null;
 
   const maxSectionEvents = Math.max(
     1,
     ...(data?.topSections.map((s) => s.totalEvents) || [1])
   );
+  const maxLoginCount = Math.max(1, ...(topLogins.map((u) => u.loginCount) || [1]));
 
   return (
     <div
@@ -112,6 +168,7 @@ export const AdminAnalyticsModal: React.FC<AdminAnalyticsModalProps> = ({
                 { key: 'sections', label: 'Most Used Sections', icon: Layers },
                 { key: 'downloads', label: 'Most Downloaded', icon: Download },
                 { key: 'searches', label: 'Most Searched', icon: Search },
+                { key: 'logins', label: 'Top Logins', icon: LogIn },
                 { key: 'students', label: 'Students & Devices', icon: Users },
               ] as Array<{ key: AnalyticsTab; label: string; icon: React.ComponentType<any> }>
             ).map((tab) => {
@@ -323,6 +380,58 @@ export const AdminAnalyticsModal: React.FC<AdminAnalyticsModalProps> = ({
                     </span>
                   </div>
                 ))
+              )}
+            </div>
+          )}
+
+          {activeTab === 'logins' && (
+            <div className="space-y-2">
+              {topLogins.length === 0 ? (
+                <p className="py-12 text-center text-xs text-slate-500">
+                  No login records found in this timeframe.
+                </p>
+              ) : (
+                topLogins.map((u, idx) => {
+                  const pct = Math.max(4, Math.round((u.loginCount / maxLoginCount) * 100));
+                  const lastDate = u.lastLoginAt
+                    ? new Date(u.lastLoginAt).toLocaleDateString('en-IN', {
+                        timeZone: 'Asia/Kolkata',
+                        month: 'short',
+                        day: 'numeric',
+                      })
+                    : '';
+                  return (
+                    <div
+                      key={u.key}
+                      className="p-3 rounded-2xl border border-slate-200/80 dark:border-[#22222C] bg-slate-50/70 dark:bg-[#12121A] space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="w-5 h-5 rounded-md bg-purple-100 dark:bg-purple-950/60 text-[#8048A8] dark:text-[#D1A7FF] text-[10px] font-black flex items-center justify-center flex-shrink-0">
+                            {idx + 1}
+                          </span>
+                          <div className="min-w-0">
+                            <p className="font-bold text-slate-900 dark:text-white truncate">
+                              {u.name || u.usn}
+                            </p>
+                            <p className="text-[10px] text-slate-500 font-mono truncate">
+                              {u.usn}{lastDate ? ` • Last login ${lastDate}` : ''}
+                            </p>
+                          </div>
+                        </div>
+                        <span className="px-2.5 py-1 rounded-full bg-purple-50 dark:bg-purple-950/40 text-[#8048A8] dark:text-[#D1A7FF] border border-purple-200 dark:border-purple-800/40 text-xs font-black flex-shrink-0">
+                          {u.loginCount} login{u.loginCount === 1 ? '' : 's'}
+                        </span>
+                      </div>
+                      <div className="h-2 rounded-full bg-slate-200/80 dark:bg-[#1E1E28] overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-gradient-to-r from-[#8048A8] to-[#B47EDE]"
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })
               )}
             </div>
           )}
