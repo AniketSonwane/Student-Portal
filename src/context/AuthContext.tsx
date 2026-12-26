@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { AuthState, Student } from '../types/auth';
+import { SignInError } from '../services/portal';
 import { authService } from '../services/auth';
 import { adminSheetService } from '../services/adminSheetService';
 import { profileService } from '../services/profile';
@@ -420,8 +421,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         });
         return { success: false, error: errorMsg };
       }
-    } catch {
-      const errorMsg = 'An unexpected error occurred during authentication.';
+    } catch (error) {
+      const errorMsg = error instanceof SignInError ? error.message
+        : 'Could not complete sign-in. Check your connection and try again.';
       setState({
         user: null,
         token: null,

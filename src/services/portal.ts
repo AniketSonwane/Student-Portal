@@ -1,5 +1,7 @@
 import type { Student } from '../types/auth';
 
+export class SignInError extends Error {}
+
 const endpoint = '/api/admin-proxy';
 let generation = 0;
 const pending = new Map<string, Promise<Response>>();
@@ -40,6 +42,12 @@ export async function portalFetch(resource: string | URL | Request, options:Requ
     if (res.status === 401 && !String(options.body).includes('"LOGIN"') && (localStorage.getItem('student_portal_user') || localStorage.getItem('student_portal_admin_user'))) {
       clearPrivateData();
       location.replace('/login');
+    }
+    if (!res.ok && method === 'POST' && typeof options.body === 'string' && options.body.startsWith('{"action":"LOGIN",')) {
+      if (res.status === 401 || res.status === 403) {
+        throw new SignInError('Access denied. Use your registered college or administrator account.');
+      }
+      throw new SignInError('The portal sign-in service is unavailable (HTTP ' + res.status + '). Please contact the administrator.');
     }
     if (!res.ok) throw new Error([401,403].includes(res.status) ? 'Access denied. Check your college account.' : 'Could not confirm the operation. Refresh and try again.');
     if (method === 'POST' && (await res.clone().json()).success !== true) throw new Error('Save not confirmed.');

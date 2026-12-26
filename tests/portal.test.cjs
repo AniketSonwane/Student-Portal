@@ -10,7 +10,7 @@ function load(entry) {
   return mod.exports;
 }
 const {matchStudent,session,sign} = load('netlify/lib/access.ts');
-const {handler,studentAction} = load('netlify/functions/admin-proxy.ts');
+const {default:portal,handlePortal:handler,studentAction} = load('netlify/functions/admin-proxy.ts');
 const {parseAttendance} = load('src/services/attendanceParser.ts');
 const email = 'sample@sbjit.edu.in';
 const student = {name:'Example',usn:'A1',college_email:email,personal_email:'sample@example.org'};
@@ -21,6 +21,26 @@ Object.assign(process.env,{PORTAL_SESSION_SECRET:secret,PORTAL_SCRIPT_SECRET:'b'
 const request = (input,who=email) => handler({httpMethod:'POST',headers:{'x-portal':'1',
   cookie:'__Host-portal='+sign(who,Date.now()+120000,secret)},body:JSON.stringify(input)});
 
+test('signed-out sessions distinguish missing configuration from a missing cookie',async t=>{
+  const event={httpMethod:'GET',headers:{'x-portal':'1'},queryStringParameters:{action:'SESSION'}};
+  const log=t.mock.method(console,'error',()=>{});
+  try {
+    assert.equal((await handler(event)).statusCode,401);
+    process.env.PORTAL_SESSION_SECRET='short-private-value';
+    const unavailable=await handler(event);
+    assert.equal(unavailable.statusCode,503);
+    assert.equal(JSON.parse(unavailable.body).code,'AUTH_UNAVAILABLE');
+    assert.doesNotMatch(unavailable.body,/SECRET|short-private-value/);
+    assert.doesNotMatch(JSON.stringify(log.mock.calls[0].arguments),/short-private-value/);
+    delete process.env.PORTAL_SCRIPT_SECRET;
+    const settings=await handler({...event,queryStringParameters:{action:'SETTINGS'}});
+    assert.equal(settings.statusCode,502);
+    assert.match(log.mock.calls[1].arguments[0],/PORTAL_SCRIPT_SECRET/);
+  } finally {
+    process.env.PORTAL_SESSION_SECRET=secret;
+    process.env.PORTAL_SCRIPT_SECRET='b'.repeat(40);
+  }
+});
 test('session expires and a changed signature is rejected',()=>{
   const token = sign(email,Date.now()+120000,secret);
   assert.equal(session(token,secret),email);
@@ -79,4 +99,15 @@ test('all script entry points reject unsigned requests',()=>{
     assert.equal(context.doGet({}).success,false);
     assert.equal(context.doPost({postData:{contents:'{}'}}).success,false);
   }
+});
+test('Netlify entry point preserves signed-out status, headers and logout cookie',async()=>{
+  const url='https://example.test/api/admin-proxy';
+  const headers={'X-Portal':'1'};
+  const sessionResponse=await portal(new Request(url+'?action=SESSION',{headers}));
+  assert.equal(sessionResponse.status,401);
+  assert.equal(sessionResponse.headers.get('X-Portal-API'),'web-1');
+  const logout=await portal(new Request(url,{method:'POST',headers,body:JSON.stringify({action:'LOGOUT'})}));
+  assert.equal(logout.status,200);
+  assert.match(logout.headers.get('set-cookie'),/Max-Age=0/);
+  assert.equal((await logout.json()).success,true);
 });

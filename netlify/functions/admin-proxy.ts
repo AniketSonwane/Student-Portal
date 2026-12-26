@@ -7,7 +7,10 @@ type Payload = Record<string,any>;
 const client = new OAuth2Client();
 async function identity(input: Payload) {
   const audience = env('GOOGLE_CLIENT_ID');
-  if (!audience) throw new Error();
+  if (!audience) {
+    console.error('Missing Google client ID in Functions environment');
+    throw new Error();
+  }
   const credential = input.credential;
   requireAccess(typeof credential === 'string' && credential.length > 0 && credential.length < 8192);
   try {
@@ -61,7 +64,7 @@ export function studentAction(input:Payload, student:Student, method:string) {
 }
 
 type Event = {httpMethod:string,headers:Record<string,string>,body?:string,queryStringParameters?:Record<string,string>};
-export const handler = async (event:Event) => {
+export const handlePortal = async (event:Event) => {
   const headers:Record<string,string> = {'Content-Type':'application/json','Cache-Control':'private, no-store'};
   const reply = (value:unknown,statusCode=200)=>({statusCode,headers,body:JSON.stringify(value)});
   const cookie = (value:string,seconds:number) => {
@@ -83,7 +86,10 @@ export const handler = async (event:Event) => {
       return reply({success:true,sections:publicData.sections});
     }
     const secret = process.env.PORTAL_SESSION_SECRET;
-    if (!secret || secret.length < 32) throw new Error();
+    if (!secret || secret.length < 32) {
+      console.error('PORTAL_SESSION_SECRET is missing or too short in Functions environment');
+      return reply({success:false,code:'AUTH_UNAVAILABLE',error:'Sign-in is temporarily unavailable.'},503);
+    }
     const login = action === 'LOGIN' && method === 'POST';
     const token = event.headers.cookie?.match(/(?:^|;\s*)__Host-portal=([^;]+)/)?.[1] || '';
     if (action === 'GET_BLOCKED_USERS' && !token) return reply({success:true,blocked:[]});
@@ -118,3 +124,16 @@ export const handler = async (event:Event) => {
     return reply({success:false,error:'Could not confirm the operation. Refresh before trying again.'},502);
   }
 };
+// Netlify's web-standard entry point. Keep the same policy engine as the dev server.
+export default async function portal(request: Request): Promise<Response> {
+  const result = await handlePortal({
+    httpMethod: request.method,
+    headers: Object.fromEntries(request.headers.entries()),
+    queryStringParameters: Object.fromEntries(new URL(request.url).searchParams),
+    body: request.method === 'POST' ? await request.text() : undefined,
+  });
+  return new Response(result.body, {
+    status: result.statusCode,
+    headers: { ...result.headers, 'X-Portal-API': 'web-1' },
+  });
+}

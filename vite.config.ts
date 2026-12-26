@@ -13,10 +13,10 @@ export default defineConfig({
       for (const [key, value] of Object.entries(env)) process.env[key] ??= value;
       server.middlewares.use('/api/admin-proxy', async (req,res) => {
         try {
-          const { handler } = await server.ssrLoadModule('/netlify/functions/admin-proxy.ts');
+          const { handlePortal } = await server.ssrLoadModule('/netlify/functions/admin-proxy.ts');
           const parts: Buffer[] = [];
           for await (const part of req) parts.push(part);
-          const result = await handler({httpMethod:req.method,headers:req.headers,
+          const result = await handlePortal({httpMethod:req.method,headers:req.headers,
             queryStringParameters:Object.fromEntries(new URL(req.url || '/', 'http://localhost').searchParams),
             body:Buffer.concat(parts).toString()});
           res.writeHead(result.statusCode,result.headers);

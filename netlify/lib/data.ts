@@ -9,12 +9,25 @@ export const sheet = (name:string) => env('GOOGLE_SHEETS_' + name + '_ID');
 export async function bridge(op:string, data:unknown, target = 'GOOGLE_SHEETS_ADMIN_API_URL') {
   const secret = process.env.PORTAL_SCRIPT_SECRET;
   const url = env(target) || env('GOOGLE_SHEETS_ADMIN_API_URL');
-  if (!secret || secret.length < 32 || !url.startsWith('https://script.google.com/')) throw new Error();
+  if (!secret || secret.length < 32) {
+    console.error('PORTAL_SCRIPT_SECRET is missing or too short in Functions environment');
+    throw new Error();
+  }
+  if (!url.startsWith('https://script.google.com/')) {
+    console.error('Apps Script deployment URL is missing or invalid in Functions environment');
+    throw new Error();
+  }
   const response = await fetch(url, {method:'POST', body:JSON.stringify({secret,op,data}),
     headers:{'Content-Type':'text/plain'},signal:AbortSignal.timeout(20000)});
-  if (!response.ok) throw new Error();
-  const result = await response.json();
-  if (!result || result.success === false) throw new Error();
+  if (!response.ok) {
+    console.error('Apps Script HTTP failure', response.status);
+    throw new Error();
+  }
+  const result = await response.json().catch(() => null);
+  if (!result || result.success === false) {
+    console.error('Apps Script rejected request or returned invalid JSON. Check deployment and shared secret.');
+    throw new Error();
+  }
   return result;
 }
 export async function access(email:string) {

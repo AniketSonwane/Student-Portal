@@ -1,2 +1,4 @@
 // The legacy endpoint no longer accepts spreadsheet identifiers.
-export const handler = async () => ({statusCode:410,body:'Use the authenticated records service.'});
+export default async function marks() {
+  return new Response('Use the authenticated records service.', { status: 410 });
+}
