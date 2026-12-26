@@ -1,0 +1,39 @@
+{
+  "name": "student-portal",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "sync": "node scripts/sync-source.cjs",
+    "postbuild": "npm run sync",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "test": "node --test tests/*.test.cjs",
+    "typecheck": "tsc --noEmit && tsc --noEmit --target es2022 --module esnext --moduleResolution bundler --strict --skipLibCheck netlify/functions/admin-proxy.ts vite.config.ts"
+  },
+  "dependencies": {
+    "@react-oauth/google": "^0.12.1",
+    "clsx": "^2.1.1",
+    "fflate": "^0.8.2",
+    "google-auth-library": "^10.9.1",
+    "lucide-react": "^0.468.0",
+    "pdfjs-dist": "^6.5.438",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-router-dom": "^6.28.0",
+    "tailwind-merge": "^2.5.5",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.1",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "autoprefixer": "^10.4.20",
+    "postcss": "^8.4.49",
+    "tailwindcss": "^3.4.16",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.1"
+  }
+}

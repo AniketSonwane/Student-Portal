@@ -1,0 +1,120 @@
+import { OAuth2Client } from 'google-auth-library';
+import { Denied, normalized, requireAccess, session, sign } from '../lib/access';
+import { access, bridge, env, records, sheet } from '../lib/data';
+import type { Student } from '../../src/types/auth';
+
+type Payload = Record<string,any>;
+const client = new OAuth2Client();
+async function identity(input: Payload) {
+  const audience = env('GOOGLE_CLIENT_ID');
+  if (!audience) throw new Error();
+  const credential = input.credential;
+  requireAccess(typeof credential === 'string' && credential.length > 0 && credential.length < 8192);
+  try {
+    if (input.accessToken === true) {
+      const info = await client.getTokenInfo(credential);
+      requireAccess(info.aud === audience && info.expiry_date > Date.now());
+      const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+        headers:{Authorization:'Bearer '+credential},signal:AbortSignal.timeout(6000)
+      });
+      const user = await res.json();
+      requireAccess(res.ok && user.email_verified === true && user.email);
+      return normalized(user.email);
+    }
+    const ticket = await client.verifyIdToken({idToken:credential,audience});
+    const user = ticket.getPayload();
+    requireAccess(user?.email_verified && user.email);
+    return normalized(user.email);
+  } catch { throw new Denied(); }
+}
+
+const datasets = new Map(Object.entries({
+  GET_NOTICES:'NOTICES', GET_ACADEMIC_CALENDAR:'ACADEMIC_CALENDAR', GET_EVENTS:'EVENTS',
+  GET_FACULTY_DIRECTORY:'FACULTY', GET_ASSIGNMENTS:'ASSIGNMENTS', GET_EXAM_SEATING:'SEATING',
+  GET_NOTIFICATIONS:'ADMIN', GET_STUDENT_REQUESTS:'ADMIN', GET_SEMESTER_FILES:'ADMIN', GET_STUDY_MATERIAL:'ADMIN'
+}));
+export function studentAction(input:Payload, student:Student, method:string) {
+  const action = input.action;
+  const base = {action,spreadsheetId:sheet('ADMIN'),usn:student.usn};
+  if (method === 'GET') {
+    const source = datasets.get(action);
+    requireAccess(source && sheet(source));
+    const semester = Number(input.semester || student.current_semester);
+    requireAccess(Number.isInteger(semester) && semester >= 1 && semester <= 8);
+    const study = action === 'GET_STUDY_MATERIAL';
+    const folderId = env('GOOGLE_DRIVE_'+(study?'STUDY_':'')+'SEM'+semester+'_FOLDER_ID');
+    return {...base,spreadsheetId:sheet(source),semester,folderId,rootFolderId:env('GOOGLE_DRIVE_SEMESTER_ROOT_FOLDER_ID')};
+  }
+  if (action === 'ADD_ACTIVITY_LOGS') {
+    requireAccess(normalized(input.usn) === normalized(student.usn) && Array.isArray(input.events));
+    return {...base,activityFolderId:env('GOOGLE_DRIVE_ACTIVITY_LOGS_FOLDER_ID'),
+      events:input.events.map((event:Payload)=>({...event,usn:student.usn}))};
+  }
+  if (action === 'ADD_LOG') {
+    return {...base,log:{...input.log,usn:student.usn,student_name:student.name,email:student.college_email,status:'SUCCESS',timestamp:new Date().toISOString()}};
+  }
+  requireAccess(action === 'ADD_REQUEST' || action === 'ADD_REQUESTS_BATCH');
+  const items = action === 'ADD_REQUEST' ? [input.request] : input.requests;
+  requireAccess(Array.isArray(items) && items.length > 0 && items.length <= 100);
+  const requests = items.map(r=>({...r,student_usn:student.usn,student_name:student.name,status:'PENDING',admin_note:''}));
+  return {...base,requests,request:requests[0]};
+}
+
+type Event = {httpMethod:string,headers:Record<string,string>,body?:string,queryStringParameters?:Record<string,string>};
+export const handler = async (event:Event) => {
+  const headers:Record<string,string> = {'Content-Type':'application/json','Cache-Control':'private, no-store'};
+  const reply = (value:unknown,statusCode=200)=>({statusCode,headers,body:JSON.stringify(value)});
+  const cookie = (value:string,seconds:number) => {
+    headers['Set-Cookie']='__Host-portal='+value+'; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age='+seconds;
+  };
+  let authenticated = false;
+  try {
+    const method = event.httpMethod;
+    requireAccess(['GET','POST'].includes(method) && event.headers['x-portal'] === '1');
+    const input:Payload = method === 'GET' ? event.queryStringParameters || {} : JSON.parse(event.body || '{}');
+    const action = input.action;
+    if (method === 'POST' && action === 'LOGOUT') { cookie('',0); return reply({success:true}); }
+    if (method === 'GET' && ['SETTINGS','GET_PORTAL_SECTIONS'].includes(action)) {
+      const publicData = await bridge('GET',{action,spreadsheetId:sheet('ADMIN')});
+      if (action === 'SETTINGS') {
+        const allowed = /^(is_locked|lock_reason|current_semester|attendance_format|attendance_sheet_mode|attendance_sheet_[123]_(id|tab)|schedule_(mode|holiday_date|resume_date|reason))$/i;
+        return reply({success:true,settings:publicData.settings.filter((row:string[])=>allowed.test(row[0]))});
+      }
+      return reply({success:true,sections:publicData.sections});
+    }
+    const secret = process.env.PORTAL_SESSION_SECRET;
+    if (!secret || secret.length < 32) throw new Error();
+    const login = action === 'LOGIN' && method === 'POST';
+    const token = event.headers.cookie?.match(/(?:^|;\s*)__Host-portal=([^;]+)/)?.[1] || '';
+    if (action === 'GET_BLOCKED_USERS' && !token) return reply({success:true,blocked:[]});
+    const email = login ? await identity(input) : session(token,secret);
+    const {student} = await access(email);
+    authenticated = true;
+    if (login || action === 'SESSION') {
+      requireAccess(!input.adminOnly || !student);
+      const seconds = student ? 1800 : 28800;
+      if (login) cookie(sign(email,Date.now()+seconds*1000,secret),seconds);
+      return reply({success:true,student,email,isAdmin:!student});
+    }
+    if (action === 'PROBE') {
+      requireAccess(!student && input.spreadsheetId && Object.entries(process.env).some(([key,value]) =>
+        /^(VITE_)?GOOGLE_SHEETS_.*_ID$/.test(key) && value === input.spreadsheetId));
+      return reply(await bridge('probe',{id:input.spreadsheetId,tab:input.sheetName}));
+    }
+    if (action === 'RECORDS') return reply({success:true,data:await records(input,student)});
+    if (student && action === 'GET_BLOCKED_USERS') return reply({success:true,blocked:[]});
+    const data = student ? studentAction(input,student,method) : {...input,spreadsheetId:input.spreadsheetId || sheet('ADMIN')};
+    const target = action === 'SAVE_TIMETABLE' ? 'GOOGLE_SHEETS_TIMETABLE_API_URL' :
+      ['ADD_EXAM_DATE','EDIT_EXAM_DATE','UPDATE_EXAM_DATE','DELETE_EXAM_DATE'].includes(action) ?
+      'GOOGLE_SHEETS_EXAM_DATES_API_URL' : 'GOOGLE_SHEETS_ADMIN_API_URL';
+    const result = await bridge(method,data,target);
+    if (student && action === 'GET_EXAM_SEATING') {
+      return reply({success:true,entries:result.entries.filter((row:Payload)=>normalized(row.usn)===normalized(student.usn))});
+    }
+    if (method === 'POST' && result.success !== true) throw new Error();
+    return reply(result);
+  } catch (error) {
+    if (error instanceof Denied) return reply({success:false,error:'Access denied. Check your college account or sign in again.'},authenticated ? 403 : 401);
+    return reply({success:false,error:'Could not confirm the operation. Refresh before trying again.'},502);
+  }
+};
