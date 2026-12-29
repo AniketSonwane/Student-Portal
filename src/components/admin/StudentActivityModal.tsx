@@ -69,14 +69,7 @@ export const StudentActivityModal: React.FC<StudentActivityModalProps> = React.m
       }
     }, [student?.usn]);
 
-    // Auto-refresh live activity every 15s while modal is open
-    React.useEffect(() => {
-      if (!student) return;
-      const timer = window.setInterval(() => {
-        onRefresh(student);
-      }, 15000);
-      return () => window.clearInterval(timer);
-    }, [student, onRefresh]);
+    // Manual refresh only (via the Refresh button) to keep scroll position steady and save backend credits
 
     const activitySummary = useMemo(() => {
       const sessionSet = new Set<string>();

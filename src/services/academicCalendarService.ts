@@ -133,13 +133,50 @@ export const academicCalendarService = {
   ): Promise<AcademicCalendarResponse> {
     const sheetId = ACADEMIC_CALENDAR_SPREADSHEET_ID;
 
-    // Path 1: Apps Script Web App reads the exact tab (`Sem-1` .. `Sem-8`) even if sheet isn't public
+    // Path 1 (Fast ~420ms): Direct Google Sheets GViz CSV on semester-specific tab.
+    // Guard against Google silently returning Tab 1 for a missing tab by checking `cal-sN-` row IDs.
+    if (sheetId) {
+      const tabCandidates = [`Sem-${semester}`, `Sem ${semester}`, `Semester ${semester}`];
+      const isDev = import.meta.env.DEV;
+      const cb = forceRefresh ? `&_cb=${Date.now()}` : '';
+      for (const tab of tabCandidates) {
+        const url = isDev
+          ? `/api/sheets-proxy/spreadsheets/d/${sheetId}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(tab)}${cb}`
+          : `https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(tab)}${cb}`;
+        try {
+          const ctrl = new AbortController();
+          const tid = setTimeout(() => ctrl.abort(), 5000);
+          const res = await fetch(url, { cache: 'no-store', signal: ctrl.signal });
+          clearTimeout(tid);
+          if (res.ok) {
+            const text = await res.text();
+            if (text && text.length > 20 && !text.includes('<!DOCTYPE html>')) {
+              const rows = parseCSVRows(text);
+              const parsed = parseAcademicCalendarRows(rows, semester);
+              if (parsed.length > 0) {
+                const wrongSem = parsed.some((ev) => {
+                  const m = ev.id.match(/^cal-s(\d+)-/i);
+                  return m && Number(m[1]) !== semester;
+                });
+                if (!wrongSem) {
+                  return { success: true, data: parsed };
+                }
+                break; // Missing tab fell back to another semester's tab; use Apps Script
+              }
+            }
+          }
+        } catch {
+          // Try next tab candidate or fall through to Apps Script
+        }
+      }
+    }
+
+    // Path 2 (Fallback): Apps Script Web App reads the exact tab (`Sem-1` .. `Sem-8`) even if sheet isn't public
     try {
-      
       const scriptUrl = adminSheetService.getScriptUrl();
       if (scriptUrl && sheetId) {
         const ctrl = new AbortController();
-        const tid = setTimeout(() => ctrl.abort(), 5000);
+        const tid = setTimeout(() => ctrl.abort(), 8000);
         const url = `${scriptUrl}${scriptUrl.includes('?') ? '&' : '?'}action=GET_ACADEMIC_CALENDAR&semester=${semester}&spreadsheetId=${encodeURIComponent(sheetId)}&_cb=${Date.now()}`;
         const res = await fetch(url, { cache: 'no-store', signal: ctrl.signal });
         clearTimeout(tid);
@@ -175,34 +212,7 @@ export const academicCalendarService = {
         }
       }
     } catch {
-      // Fall through to GViz CSV below
-    }
-
-    // Path 2: Direct Google Sheets GViz CSV on semester-specific tab
-    if (sheetId) {
-      const tabCandidates = [`Sem-${semester}`, `Sem ${semester}`, `Semester ${semester}`];
-      const isDev = import.meta.env.DEV;
-      const cb = forceRefresh ? `&_cb=${Date.now()}` : '';
-      for (const tab of tabCandidates) {
-        const url = isDev
-          ? `/api/sheets-proxy/spreadsheets/d/${sheetId}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(tab)}${cb}`
-          : `https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(tab)}${cb}`;
-        try {
-          const res = await fetch(url, { cache: 'no-store' });
-          if (res.ok) {
-            const text = await res.text();
-            if (text && text.length > 20 && !text.includes('<!DOCTYPE html>')) {
-              const rows = parseCSVRows(text);
-              const parsed = parseAcademicCalendarRows(rows, semester);
-              if (parsed.length > 0) {
-                return { success: true, data: parsed };
-              }
-            }
-          }
-        } catch {
-          // Try next tab candidate
-        }
-      }
+      // Ignore fallback error and return empty list
     }
 
     return { success: true, data: [] };

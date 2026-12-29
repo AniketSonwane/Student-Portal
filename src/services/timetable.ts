@@ -254,11 +254,11 @@ export const timetableService = {
     const sheetId = TIMETABLE_SPREADSHEET_ID;
     if (sheetId && sheetId.trim().length > 5) {
       const endpoints = [
-        `https://docs.google.com/spreadsheets/d/${sheetId}/export?format=csv`,
         `https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq?tqx=out:csv&sheet=Sem-${semester}`,
         `https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq?tqx=out:csv&sheet=Semester%20${semester}`,
         `https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq?tqx=out:csv&sheet=Sheet1`,
         `https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq?tqx=out:csv`,
+        `https://docs.google.com/spreadsheets/d/${sheetId}/export?format=csv`,
       ];
 
       for (const url of endpoints) {

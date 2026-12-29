@@ -66,3 +66,46 @@ export async function records(input:Record<string,any>, student:Student|null) {
   const {csv} = await bridge('sheets',{id:input.spreadsheetId,tabs:[[tab]]});
   return scope(parseAttendance(csv[0],semester,mode),student);
 }
+
+/**
+ * Single round-trip student RECORDS fetch (auth + data inside one cached Apps Script call).
+ * Cuts Netlify Function compute time & Apps Script round-trips in half.
+ */
+export async function recordsVerified(input:Record<string,any>, email:string) {
+  const {kind,semester,mode} = input;
+  const base = { email, admin: sheet('ADMIN'), profile: sheet('PROFILE'), kind };
+  if (kind === 'profile') {
+    const res = await bridge('records_verified', base);
+    if (res.success === false && res.code === 'ACCESS_DENIED') return { denied: true as const, data: [] };
+    if (!res.csv?.[0] || !res.student?.usn) throw new Error();
+    const list = parseProfileCSV(res.csv[0]);
+    return { denied: false as const, data: list.filter(s => String(s.usn || '').trim().toLowerCase() === String(res.student.usn).trim().toLowerCase()) };
+  }
+  requireAccess(Number.isInteger(semester) && semester >= 1 && semester <= 8);
+  const sem = 'SEM' + semester;
+  if (kind === 'marks') {
+    const tabs = [['Master-Sheet']];
+    if (semester <= 3) tabs.push([sem+'-Details',...(semester===3 ? ['Sheet8',env('GOOGLE_SHEETS_SEM3_DETAILS_GID')] : [])]);
+    if (semester === 3) tabs.push(['NPTEL',env('GOOGLE_SHEETS_SEM3_NPTEL_GID')]);
+    const res = await bridge('records_verified', { ...base, id: sheet(sem), tabs });
+    if (res.success === false && res.code === 'ACCESS_DENIED') return { denied: true as const, data: [] };
+    if (!res.csv?.[0] || !res.student?.usn) throw new Error();
+    const parsed = parseMasterSheetCSV(res.csv[0],semester,res.csv[1]?parseSemDetailsCSV(res.csv[1]):undefined,res.csv[2]?parseNptelCSV(res.csv[2]):undefined);
+    return { denied: false as const, data: scope(parsed, { usn: res.student.usn } as Student) };
+  }
+  if (kind === 'electives') {
+    const res = await bridge('records_verified', { ...base, id: sheet('PROFILE'), tabs: [[sem+'-MDM/OE',sem+'-mdm./oe',sem+' mdm/oe','MDM/OE']] });
+    if (res.success === false && res.code === 'ACCESS_DENIED') return { denied: true as const, data: [] };
+    if (!res.csv?.[0] || !res.student?.usn) throw new Error();
+    return { denied: false as const, data: scope(Array.from(parseElectivesCSV(res.csv[0])?.values() || []), { usn: res.student.usn } as Student) };
+  }
+  requireAccess(kind === 'attendance' && ['subject_lecture_total','subject_total','total_only'].includes(mode));
+  const ids = semester === 3 ? ['ATTENDANCE','ATTENDANCE_SCHEME2','ATTENDANCE_SCHEME3'].map(sheet) : [sheet('ATTENDANCE_'+sem)];
+  requireAccess(input.spreadsheetId && ids.includes(input.spreadsheetId));
+  const tab = input.sheetName;
+  requireAccess(['TLN','TL','T',...env('ATTENDANCE_TABS').split(',').filter(Boolean)].includes(tab));
+  const res = await bridge('records_verified', { ...base, id: input.spreadsheetId, tabs: [[tab]] });
+  if (res.success === false && res.code === 'ACCESS_DENIED') return { denied: true as const, data: [] };
+  if (!res.csv?.[0] || !res.student?.usn) throw new Error();
+  return { denied: false as const, data: scope(parseAttendance(res.csv[0],semester,mode), { usn: res.student.usn } as Student) };
+}

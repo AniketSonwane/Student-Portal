@@ -25,6 +25,7 @@ import {
 import { useAuth } from '../../hooks/useAuth';
 import { marksService } from '../../services/marks';
 import { attendanceService } from '../../services/attendance';
+import { formsService } from '../../services/formsService';
 import { ThemeToggle } from '../../components/common/ThemeToggle';
 import { NotificationBell } from '../../components/common/NotificationBell';
 import { LiveScheduleWidget } from '../../components/dashboard/LiveScheduleWidget';
@@ -33,7 +34,7 @@ import { APP_CONFIG, ROUTES } from '../../utils/constants';
 import { PortalSectionKey } from '../../types/admin';
 
 export const DashboardPage: React.FC = () => {
-  const { user, getSectionStatus } = useAuth();
+  const { user, getSectionStatus, exitStudentInspection } = useAuth();
   const navigate = useNavigate();
 
   const [cgpa, setCgpa] = useState<string>(() => {
@@ -177,7 +178,7 @@ export const DashboardPage: React.FC = () => {
                 variant="primary"
                 size="sm"
                 onClick={() => {
-                  localStorage.removeItem('student_portal_admin_inspecting');
+                  exitStudentInspection();
                   navigate(ROUTES.ADMIN);
                 }}
                 leftIcon={<Shield className="w-3.5 h-3.5" />}
@@ -493,6 +494,14 @@ export const DashboardPage: React.FC = () => {
                     <div
                       key={section.key}
                       onClick={isMaintenance ? undefined : section.onClick}
+                      onMouseEnter={
+                        isMaintenance || section.key !== 'forms'
+                          ? undefined
+                          : () => {
+                              void import('../Forms/FormsPage');
+                              void formsService.fetchStudentForms(user?.current_semester || 3, false);
+                            }
+                      }
                       aria-disabled={isMaintenance}
                       title={
                         isMaintenance

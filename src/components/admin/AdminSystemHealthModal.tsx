@@ -10,6 +10,7 @@ import {
   HardDrive,
   RefreshCw,
   Server,
+  Trash2,
   XCircle,
 } from 'lucide-react';
 import {
@@ -32,7 +33,27 @@ export const AdminSystemHealthModal: React.FC<AdminSystemHealthModalProps> = ({
 }) => {
   const [report, setReport] = useState<SystemHealthReport | null>(null);
   const [isChecking, setIsChecking] = useState(false);
+  const [isClearingCache, setIsClearingCache] = useState(false);
+  const [cacheNotice, setCacheNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [filter, setFilter] = useState<FilterTab>('ALL');
+
+  const handleClearCache = async () => {
+    setIsClearingCache(true);
+    setCacheNotice(null);
+    try {
+      const res = await systemHealthService.clearBackendCache();
+      if (res.success) {
+        setCacheNotice({
+          ok: true,
+          text: `Backend cache cleared${typeof res.clearedKeys === 'number' ? ` (${res.clearedKeys} keys + dynamic records)` : ''}. Next read fetches fresh data.`,
+        });
+      } else {
+        setCacheNotice({ ok: false, text: res.error || 'Could not clear backend cache.' });
+      }
+    } finally {
+      setIsClearingCache(false);
+    }
+  };
 
   const runCheck = async () => {
     setIsChecking(true);
@@ -136,6 +157,16 @@ export const AdminSystemHealthModal: React.FC<AdminSystemHealthModalProps> = ({
           <div className="flex items-center gap-2 flex-shrink-0">
             <button
               type="button"
+              onClick={() => void handleClearCache()}
+              disabled={isClearingCache}
+              className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#1A1A24] dark:hover:bg-[#242434] text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-[#2C2C3A] text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
+              title="Clear cached Sheet/Drive data so manual edits appear immediately"
+            >
+              <Trash2 className={`w-3.5 h-3.5 ${isClearingCache ? 'animate-pulse' : ''}`} />
+              <span className="hidden sm:inline">{isClearingCache ? 'Clearing...' : 'Clear Cache'}</span>
+            </button>
+            <button
+              type="button"
               onClick={() => void runCheck()}
               disabled={isChecking}
               className="px-3 py-1.5 rounded-xl bg-[#8048A8] hover:bg-[#6e3796] text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
@@ -152,6 +183,18 @@ export const AdminSystemHealthModal: React.FC<AdminSystemHealthModalProps> = ({
             </button>
           </div>
         </div>
+
+        {cacheNotice && (
+          <div
+            className={`px-3 py-2 rounded-xl text-xs font-semibold border flex-shrink-0 ${
+              cacheNotice.ok
+                ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/40 text-emerald-700 dark:text-emerald-300'
+                : 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800/40 text-rose-700 dark:text-rose-300'
+            }`}
+          >
+            {cacheNotice.text}
+          </div>
+        )}
 
         {/* Summary Cards */}
         {report && (

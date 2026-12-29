@@ -44,13 +44,15 @@ export const AdminAnalyticsModal: React.FC<AdminAnalyticsModalProps> = ({
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const loadAnalytics = async (days: number) => {
+  const loadAnalytics = async (days: number, forceRefresh = false) => {
     setIsLoading(true);
     setError(null);
     try {
       const [res, adminRes] = await Promise.all([
-        activityAnalyticsService.fetchAnalytics(days),
-        adminSheetService.fetchLiveFromSheet().catch(() => null),
+        activityAnalyticsService.fetchAnalytics(days, forceRefresh),
+        forceRefresh || loginLogs.length === 0
+          ? adminSheetService.fetchLiveFromSheet().catch(() => null)
+          : Promise.resolve(null),
       ]);
       if (res.success && res.data) {
         setData(res.data);
@@ -143,7 +145,7 @@ export const AdminAnalyticsModal: React.FC<AdminAnalyticsModalProps> = ({
           <div className="flex items-center gap-2 flex-shrink-0">
             <button
               type="button"
-              onClick={() => void loadAnalytics(daysWindow)}
+              onClick={() => void loadAnalytics(daysWindow, true)}
               disabled={isLoading}
               className="px-3 py-1.5 rounded-xl bg-[#8048A8] hover:bg-[#6e3796] text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
             >

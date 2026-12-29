@@ -247,6 +247,22 @@ async function probeAppsScript(): Promise<HealthCheckItem> {
 }
 
 export const systemHealthService = {
+  async clearBackendCache(): Promise<{ success: boolean; clearedKeys?: number; error?: string }> {
+    try {
+      const res = await callPortal({ action: 'CLEAR_CACHE' });
+      return {
+        success: Boolean(res?.success),
+        clearedKeys: typeof res?.clearedKeys === 'number' ? res.clearedKeys : undefined,
+        error: res?.success ? undefined : (res?.error || 'Could not clear backend cache.'),
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        error: err?.message || 'Could not reach backend to clear cache.',
+      };
+    }
+  },
+
   async runFullCheck(): Promise<SystemHealthReport> {
     const startedAt = performance.now();
 

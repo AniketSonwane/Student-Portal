@@ -101,13 +101,49 @@ export const eventsService = {
   async _fetchFromScriptOrSheet(forceRefresh: boolean): Promise<PortalEventsResponse> {
     const sheetId = EVENTS_SPREADSHEET_ID;
 
-    // Path 1: Google Apps Script Web App (`GET_EVENTS`)
+    // Path 1 (Fast ~405ms): Google Sheets GViz CSV (single tab; trusts valid header even when 0 events)
+    if (sheetId) {
+      const isDev = import.meta.env.DEV;
+      const cb = forceRefresh ? `&_cb=${Date.now()}` : '';
+      const tabCandidates = ['Events', 'Events & Competitions', ''];
+      for (const tab of tabCandidates) {
+        const sheetParam = tab ? `&sheet=${encodeURIComponent(tab)}` : '';
+        const url = isDev
+          ? `/api/sheets-proxy/spreadsheets/d/${sheetId}/gviz/tq?tqx=out:csv${sheetParam}${cb}`
+          : `https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq?tqx=out:csv${sheetParam}${cb}`;
+        try {
+          const ctrl = new AbortController();
+          const tid = setTimeout(() => ctrl.abort(), 5000);
+          const res = await fetch(url, { cache: 'no-store', signal: ctrl.signal });
+          clearTimeout(tid);
+          if (res.ok) {
+            const text = await res.text();
+            if (text && text.length > 15 && !text.includes('<!DOCTYPE html>')) {
+              const rows = parseCSVRows(text);
+              const parsed = parsePortalEventsRows(rows);
+              if (parsed.length > 0) {
+                return { success: true, data: parsed };
+              }
+              if (rows.length === 1) {
+                const hdr = rows[0].map((h) => String(h || '').toLowerCase().replace(/[^a-z0-9]/g, ''));
+                if (hdr.some((h) => h.includes('title') || h.includes('event')) && hdr.some((h) => h.includes('date') || h.includes('timing'))) {
+                  return { success: true, data: [] };
+                }
+              }
+            }
+          }
+        } catch {
+          // Try next tab candidate or fall through to Apps Script
+        }
+      }
+    }
+
+    // Path 2 (Fallback): Google Apps Script Web App (`GET_EVENTS`)
     try {
-      
       const scriptUrl = adminSheetService.getScriptUrl();
       if (scriptUrl && sheetId) {
         const ctrl = new AbortController();
-        const tid = setTimeout(() => ctrl.abort(), 5000);
+        const tid = setTimeout(() => ctrl.abort(), 8000);
         const url = `${scriptUrl}${scriptUrl.includes('?') ? '&' : '?'}action=GET_EVENTS&spreadsheetId=${encodeURIComponent(sheetId)}&_cb=${Date.now()}`;
         const res = await fetch(url, { cache: 'no-store', signal: ctrl.signal });
         clearTimeout(tid);
@@ -141,35 +177,7 @@ export const eventsService = {
         }
       }
     } catch {
-      // Fall through to GViz CSV below
-    }
-
-    // Path 2: Google Sheets GViz CSV fallback (if sheet is shared for Viewer access)
-    if (sheetId) {
-      const isDev = import.meta.env.DEV;
-      const cb = forceRefresh ? `&_cb=${Date.now()}` : '';
-      const tabCandidates = ['Events', 'Events & Competitions', ''];
-      for (const tab of tabCandidates) {
-        const sheetParam = tab ? `&sheet=${encodeURIComponent(tab)}` : '';
-        const url = isDev
-          ? `/api/sheets-proxy/spreadsheets/d/${sheetId}/gviz/tq?tqx=out:csv${sheetParam}${cb}`
-          : `https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq?tqx=out:csv${sheetParam}${cb}`;
-        try {
-          const res = await fetch(url, { cache: 'no-store' });
-          if (res.ok) {
-            const text = await res.text();
-            if (text && text.length > 15 && !text.includes('<!DOCTYPE html>')) {
-              const rows = parseCSVRows(text);
-              const parsed = parsePortalEventsRows(rows);
-              if (parsed.length > 0) {
-                return { success: true, data: parsed };
-              }
-            }
-          }
-        } catch {
-          // Try next tab candidate
-        }
-      }
+      // Ignore fallback error and return empty list
     }
 
     return { success: true, data: [] };

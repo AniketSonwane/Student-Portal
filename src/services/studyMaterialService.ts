@@ -40,7 +40,7 @@ export interface StudyMaterialTreeResponse {
 }
 
 const CACHE_TTL_MS = 15 * 60 * 1000;
-const STORAGE_PREFIX = 'student_portal_study_material_v1_sem_';
+const STORAGE_PREFIX = 'student_portal_study_material_v2_sem_';
 const DRIVE_FOLDER_MIME = 'application/vnd.google-apps.folder';
 
 const readStorageCache = (semester: number): { timestamp: number; tree: StudyMaterialTreeResponse } | null => {
@@ -82,7 +82,7 @@ const buildStudyMaterialFile = (
   folderName: string,
   folderPath: string
 ): StudyMaterialFile => {
-  const parsed = parseSemesterFileName(raw.name || '', semester);
+  const parsed = parseSemesterFileName(raw.name || '', semester, raw.mimeType);
   const sizeBytes = Number(raw.size) || 0;
   return {
     id: String(raw.id || ''),

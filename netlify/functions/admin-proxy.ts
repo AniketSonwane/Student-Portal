@@ -1,6 +1,6 @@
 import { OAuth2Client } from 'google-auth-library';
 import { Denied, normalized, requireAccess, session, sign } from '../lib/access';
-import { access, bridge, env, records, sheet } from '../lib/data';
+import { access, bridge, env, records, recordsVerified, sheet } from '../lib/data';
 import type { Student } from '../../src/types/auth';
 
 type Payload = Record<string,any>;
@@ -100,6 +100,8 @@ export const handlePortal = async (event:Event) => {
     const action = input.action;
     if (method === 'POST' && action === 'LOGOUT') { cookie('',0); return reply({success:true}); }
     if (method === 'GET' && ['SETTINGS','GET_PORTAL_SECTIONS'].includes(action)) {
+      // Cache public config on Netlify CDN to save function invocations & credits
+      headers['Cache-Control'] = 'public, max-age=30, s-maxage=60, stale-while-revalidate=120';
       const publicData = await bridge('GET',{action,spreadsheetId:sheet('ADMIN')});
       if (action === 'SETTINGS') {
         const allowed = /^(is_locked|lock_reason|current_semester|attendance_format|attendance_sheet_mode|attendance_sheet_[123]_(id|tab)|schedule_(mode|holiday_date|resume_date|reason))$/i;
@@ -116,36 +118,90 @@ export const handlePortal = async (event:Event) => {
     const token = event.headers.cookie?.match(/(?:^|;\s*)__Host-portal=([^;]+)/)?.[1] || '';
     if (action === 'GET_BLOCKED_USERS' && !token) return reply({success:true,blocked:[]});
     const email = login ? await identity(input) : session(token,secret);
-    // Fast single round-trip path for student SUBMIT_FORM (verifies lock, blocklist, and roster inside Apps Script)
-    if (!login && method === 'POST' && action === 'SUBMIT_FORM') {
+    // Fast single round-trip paths for student reads & form submits (saves latency + Netlify compute credits)
+    if (!login) {
       const adminList = [env('ADMIN_EMAIL'),env('ADMIN_EMAILS')].join(',').toLowerCase().split(/[,;\s]+/).filter(Boolean);
-      if (!adminList.includes(email)) {
-        requireAccess(typeof input.formId === 'string' && input.formId.length > 0 && input.formId.length < 120);
-        requireAccess(input.answers && typeof input.answers === 'object' && !Array.isArray(input.answers));
-        const res = await bridge('submit_form_verified', {
-          email,
-          admin: sheet('ADMIN'),
-          profile: sheet('PROFILE'),
-          formId: input.formId,
-          answers: input.answers,
-          prefilled: input.prefilled && typeof input.prefilled === 'object' ? input.prefilled : {},
-          resubmit: input.resubmit === true,
-        });
-        if (res.success === false && res.code === 'ACCESS_DENIED') {
-          return reply({success:false,error:'Access denied. Check your college account or sign in again.'},403);
+      const isStudentCaller = !adminList.includes(email);
+      if (isStudentCaller) {
+        if (method === 'GET' && action === 'GET_FORMS') {
+          const res = await bridge('get_forms_verified', {
+            email,
+            admin: sheet('ADMIN'),
+            profile: sheet('PROFILE'),
+            semester: input.semester ? Number(input.semester) : 0,
+            formId: typeof input.formId === 'string' ? input.formId.trim().slice(0, 120) : '',
+          });
+          if (res.success === false && res.code === 'ACCESS_DENIED') {
+            return reply({success:false,error:'Access denied. Check your college account or sign in again.'},403);
+          }
+          if (res.success !== true) throw new Error();
+          return reply(res);
         }
-        if (res.success === false && res.code) {
-          return reply({success:false,code:res.code,error:res.error || 'Could not submit form.'}, res.code === 'ALREADY_SUBMITTED' ? 409 : 400);
+        if (method === 'GET' && datasets.has(action)) {
+          const source = datasets.get(action)!;
+          requireAccess(sheet(source));
+          const semVal = input.semester ? Number(input.semester) : 0;
+          if (semVal) requireAccess(Number.isInteger(semVal) && semVal >= 1 && semVal <= 8);
+          const study = action === 'GET_STUDY_MATERIAL';
+          const folderId = semVal ? env('GOOGLE_DRIVE_'+(study?'STUDY_':'')+'SEM'+semVal+'_FOLDER_ID') : '';
+          const res = await bridge('get_verified', {
+            email,
+            admin: sheet('ADMIN'),
+            profile: sheet('PROFILE'),
+            params: {
+              action,
+              spreadsheetId: sheet(source),
+              ...(semVal ? { semester: semVal } : {}),
+              folderId,
+              rootFolderId: env('GOOGLE_DRIVE_SEMESTER_ROOT_FOLDER_ID'),
+            },
+          });
+          if (res.success === false && res.code === 'ACCESS_DENIED') {
+            return reply({success:false,error:'Access denied. Check your college account or sign in again.'},403);
+          }
+          if (res.success !== true) throw new Error();
+          // Browser cache for non-personal semester reference datasets (saves Netlify invocations)
+          if (['GET_NOTICES','GET_ACADEMIC_CALENDAR','GET_EVENTS','GET_FACULTY_DIRECTORY','GET_ASSIGNMENTS'].includes(action)) {
+            headers['Cache-Control'] = 'private, max-age=60, stale-while-revalidate=120';
+          }
+          return reply(res);
         }
-        if (res.success !== true) throw new Error();
-        return reply(res);
+        if (action === 'RECORDS') {
+          const recRes = await recordsVerified(input, email);
+          if (recRes.denied) {
+            return reply({success:false,error:'Access denied. Check your college account or sign in again.'},403);
+          }
+          return reply({success:true,data:recRes.data});
+        }
+        if (method === 'POST' && action === 'SUBMIT_FORM') {
+          requireAccess(typeof input.formId === 'string' && input.formId.length > 0 && input.formId.length < 120);
+          requireAccess(input.answers && typeof input.answers === 'object' && !Array.isArray(input.answers));
+          const res = await bridge('submit_form_verified', {
+            email,
+            admin: sheet('ADMIN'),
+            profile: sheet('PROFILE'),
+            formId: input.formId,
+            answers: input.answers,
+            prefilled: input.prefilled && typeof input.prefilled === 'object' ? input.prefilled : {},
+            resubmit: input.resubmit === true,
+          });
+          if (res.success === false && res.code === 'ACCESS_DENIED') {
+            return reply({success:false,error:'Access denied. Check your college account or sign in again.'},403);
+          }
+          if (res.success === false && res.code) {
+            return reply({success:false,code:res.code,error:res.error || 'Could not submit form.'}, res.code === 'ALREADY_SUBMITTED' ? 409 : 400);
+          }
+          if (res.success !== true) throw new Error();
+          return reply(res);
+        }
       }
     }
     const {student} = await access(email);
     authenticated = true;
     if (login || action === 'SESSION') {
       requireAccess(!input.adminOnly || !student);
-      const seconds = student ? 1800 : 28800;
+      // Persistent session (365 days): users and admins stay logged in until explicit logout
+      const seconds = 365 * 24 * 60 * 60;
       if (login) cookie(sign(email,Date.now()+seconds*1000,secret),seconds);
       let prefetchedForm: unknown = null;
       if (login && student && typeof input.prefetchFormId === 'string' && input.prefetchFormId.trim()) {

@@ -199,12 +199,115 @@ function aggregateEvents(
   };
 }
 
+const ANALYTICS_CACHE_TTL_MS = 2 * 60 * 1000;
+const DRIVE_BATCH_CONCURRENCY = 15;
+
+let cachedRawEvents: { timestamp: number; events: any[] } | null = null;
+const cachedBackendResults = new Map<number, { timestamp: number; data: ActivityAnalyticsData }>();
+
+async function fetchEventsViaDriveV3(): Promise<any[] | null> {
+  if (!GOOGLE_DRIVE_API_KEY || !ACTIVITY_LOGS_DRIVE_FOLDER_ID) return null;
+  try {
+    const q = `'${ACTIVITY_LOGS_DRIVE_FOLDER_ID.replace(/'/g, "\\'")}' in parents and trashed = false`;
+    const jsonlFiles: Array<{ id: string; name: string }> = [];
+    let pageToken = '';
+
+    do {
+      const listUrl =
+        `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}` +
+        `&pageSize=200&fields=${encodeURIComponent('nextPageToken,files(id,name)')}` +
+        `&supportsAllDrives=true&includeItemsFromAllDrives=true` +
+        `&key=${encodeURIComponent(GOOGLE_DRIVE_API_KEY)}` +
+        (pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '');
+      const listRes = await fetch(listUrl, { cache: 'no-store' });
+      if (!listRes.ok) return null;
+      const listJson = await listRes.json();
+      for (const f of listJson.files || []) {
+        const name = String(f.name || '');
+        if (name.toLowerCase().endsWith('.jsonl') && !name.includes('_archive')) {
+          jsonlFiles.push({ id: String(f.id), name });
+        }
+      }
+      pageToken = String(listJson.nextPageToken || '');
+    } while (pageToken);
+
+    const allEvents: any[] = [];
+    for (let i = 0; i < jsonlFiles.length; i += DRIVE_BATCH_CONCURRENCY) {
+      const batch = jsonlFiles.slice(i, i + DRIVE_BATCH_CONCURRENCY);
+      await Promise.all(
+        batch.map(async (f) => {
+          try {
+            const mediaUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+              f.id
+            )}?alt=media&supportsAllDrives=true&key=${encodeURIComponent(GOOGLE_DRIVE_API_KEY)}`;
+            const r = await fetch(mediaUrl, { cache: 'no-store' });
+            if (!r.ok) return;
+            const text = await r.text();
+            const usnFallback = f.name.slice(0, -6).toUpperCase();
+            for (const line of text.split(/\r?\n/)) {
+              const trimmed = line.trim();
+              if (!trimmed) continue;
+              try {
+                const parsed = JSON.parse(trimmed);
+                if (parsed && typeof parsed === 'object') {
+                  if (!parsed.usn) parsed.usn = usnFallback;
+                  allEvents.push(parsed);
+                }
+              } catch {}
+            }
+          } catch {}
+        })
+      );
+    }
+
+    return allEvents;
+  } catch {
+    return null;
+  }
+}
+
 export const activityAnalyticsService = {
-  async fetchAnalytics(daysWindow = 30): Promise<{
+  async fetchAnalytics(
+    daysWindow = 30,
+    forceRefresh = false
+  ): Promise<{
     success: boolean;
     data?: ActivityAnalyticsData;
     error?: string;
   }> {
+    const now = Date.now();
+
+    // Instant client-side re-aggregation when switching 7d / 30d / All-time tabs
+    if (!forceRefresh && cachedRawEvents && now - cachedRawEvents.timestamp < ANALYTICS_CACHE_TTL_MS) {
+      return {
+        success: true,
+        data: {
+          ...aggregateEvents(cachedRawEvents.events, daysWindow),
+          source: 'drive-fallback',
+        },
+      };
+    }
+
+    // Fast-path 1: Direct Drive v3 parallel fetch (~2.5s for 44 files vs 34.3s sequential in Apps Script; 0 Netlify credits)
+    const driveEvents = await fetchEventsViaDriveV3();
+    if (driveEvents !== null) {
+      cachedRawEvents = { timestamp: Date.now(), events: driveEvents };
+      return {
+        success: true,
+        data: {
+          ...aggregateEvents(driveEvents, daysWindow),
+          source: 'drive-fallback',
+        },
+      };
+    }
+
+    // Check short cached Apps Script result when Drive API is unavailable
+    const cachedBackend = cachedBackendResults.get(daysWindow);
+    if (!forceRefresh && cachedBackend && now - cachedBackend.timestamp < ANALYTICS_CACHE_TTL_MS) {
+      return { success: true, data: cachedBackend.data };
+    }
+
+    // Fallback: Apps Script (now parallel UrlFetchApp.fetchAll + 5-min CacheService cache)
     const scriptUrl = adminSheetService.getScriptUrl();
     if (scriptUrl) {
       try {
@@ -218,86 +321,28 @@ export const activityAnalyticsService = {
         if (res.ok) {
           const json = await res.json();
           if (json?.success && json.summary) {
-            return {
-              success: true,
-              data: {
-                daysWindow: json.daysWindow ?? daysWindow,
-                summary: json.summary,
-                topSections: json.topSections || [],
-                topDownloads: json.topDownloads || [],
-                topSearches: json.topSearches || [],
-                topStudents: json.topStudents || [],
-                devices: json.devices || [],
-                source: 'apps-script',
-              },
+            const parsed: ActivityAnalyticsData = {
+              daysWindow: json.daysWindow ?? daysWindow,
+              summary: json.summary,
+              topSections: json.topSections || [],
+              topDownloads: json.topDownloads || [],
+              topSearches: json.topSearches || [],
+              topStudents: json.topStudents || [],
+              devices: json.devices || [],
+              source: 'apps-script',
             };
+            cachedBackendResults.set(daysWindow, { timestamp: Date.now(), data: parsed });
+            return { success: true, data: parsed };
           }
         }
       } catch {
-        // Fall through to Drive API fallback
+        // Fall through to error below
       }
-    }
-
-    // Fallback via Drive v3 API if folder is publicly readable
-    if (GOOGLE_DRIVE_API_KEY && ACTIVITY_LOGS_DRIVE_FOLDER_ID) {
-      try {
-        const q = `'${ACTIVITY_LOGS_DRIVE_FOLDER_ID.replace(/'/g, "\\'")}' in parents and trashed = false`;
-        const listUrl = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(
-          q
-        )}&pageSize=120&fields=${encodeURIComponent(
-          'files(id,name)'
-        )}&supportsAllDrives=true&includeItemsFromAllDrives=true&key=${encodeURIComponent(
-          GOOGLE_DRIVE_API_KEY
-        )}`;
-        const listRes = await fetch(listUrl, { cache: 'no-store' });
-        if (listRes.ok) {
-          const listJson = await listRes.json();
-          const jsonlFiles = (listJson.files || []).filter(
-            (f: any) =>
-              String(f.name || '').toLowerCase().endsWith('.jsonl') &&
-              !String(f.name || '').includes('_archive')
-          );
-
-          const allEvents: any[] = [];
-          await Promise.all(
-            jsonlFiles.slice(0, 80).map(async (f: any) => {
-              try {
-                const mediaUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
-                  f.id
-                )}?alt=media&key=${encodeURIComponent(GOOGLE_DRIVE_API_KEY)}`;
-                const r = await fetch(mediaUrl, { cache: 'no-store' });
-                if (!r.ok) return;
-                const text = await r.text();
-                const usnFallback = String(f.name || '').slice(0, -6).toUpperCase();
-                for (const line of text.split(/\r?\n/)) {
-                  const trimmed = line.trim();
-                  if (!trimmed) continue;
-                  try {
-                    const parsed = JSON.parse(trimmed);
-                    if (parsed && typeof parsed === 'object') {
-                      if (!parsed.usn) parsed.usn = usnFallback;
-                      allEvents.push(parsed);
-                    }
-                  } catch {}
-                }
-              } catch {}
-            })
-          );
-
-          return {
-            success: true,
-            data: {
-              ...aggregateEvents(allEvents, daysWindow),
-              source: 'drive-fallback',
-            },
-          };
-        }
-      } catch {}
     }
 
     return {
       success: false,
-      error: 'Could not load activity analytics. Deploy the latest Code.gs and try again.',
+      error: 'Could not load activity analytics. Check Drive folder access or redeploy the latest Apps Script.',
     };
   },
 };

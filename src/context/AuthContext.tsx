@@ -20,6 +20,7 @@ export interface BlockedSessionInfo {
 interface AuthContextType extends AuthState {
   loginWithGoogle: (credential: string, credentialKind?: string) => Promise<{ success: boolean; isAdmin?: boolean; error?: string }>;
   loginAsStudent: (student: Student) => void;
+  exitStudentInspection: () => void;
   logout: (msg?: string) => void;
   clearError: () => void;
   updateUser: (updatedData: Partial<Student>) => void;
@@ -279,24 +280,33 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
     window.addEventListener('storage', handleStorage);
 
-    // Real-time mobile wake-up: force refresh notifications & lock state when device regains network or wakes up
+    // Throttle wake-up syncs (60s cooldown) and poll every 2 minutes to save Netlify credits
+    let lastWakeSync = Date.now();
     const handleOnlineOrWake = () => {
       if (!document.visibilityState || document.visibilityState === 'visible') {
-        checkPortalLock(true);
-        if (authService.getCurrentStudent()) {
-          void notificationService.fetchNotifications(true);
+        const now = Date.now();
+        if (now - lastWakeSync < 60000) return;
+        lastWakeSync = now;
+        checkPortalLock(false);
+        const onStandaloneForm =
+          typeof window !== 'undefined' &&
+          window.location.pathname === ROUTES.FORMS &&
+          new URLSearchParams(window.location.search).has('form');
+        if (!onStandaloneForm && authService.getCurrentStudent()) {
+          void notificationService.fetchNotifications(false);
         }
       }
     };
     window.addEventListener('online', handleOnlineOrWake);
     document.addEventListener('visibilitychange', handleOnlineOrWake);
 
-    // Periodic live lock, block, sections, and notifications sync (every 20s while tab is visible)
+    // Periodic live lock, block, and sections sync (every 2 min while tab is visible)
     const lockTimer = setInterval(() => {
       if (!document.visibilityState || document.visibilityState === 'visible') {
-        checkPortalLock(true);
+        lastWakeSync = Date.now();
+        checkPortalLock(false);
       }
-    }, 20000);
+    }, 120000);
 
     return () => {
       clearInterval(lockTimer);
@@ -345,26 +355,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           authService.setLoginTime();
         }
 
-        if (!authService.isSessionExpired()) {
-          setState({
-            user: student,
-            token,
-            isAuthenticated: true,
-            isLoading: false,
-            error: null,
-          });
-          prefetchStudentPortalData(student);
-        } else {
-          // Session expired after 30 minutes
-          authService.logout();
-          setState({
-            user: null,
-            token: null,
-            isAuthenticated: false,
-            isLoading: false,
-            error: null,
-          });
-        }
+        // Stay logged in until explicit logout, block, or portal maintenance lock
+        setState({
+          user: student,
+          token,
+          isAuthenticated: true,
+          isLoading: false,
+          error: null,
+        });
+        prefetchStudentPortalData(student);
       } else {
         setState((prev) => ({ ...prev, isLoading: false }));
       }
@@ -388,6 +387,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
     prefetchStudentPortalData(student);
   };
+
+  const exitStudentInspection = useCallback(() => {
+    authService.exitStudentInspection();
+    setState({
+      user: null,
+      token: null,
+      isAuthenticated: false,
+      isLoading: false,
+      error: null,
+    });
+  }, []);
 
   const loginWithGoogle = async (credential: string, credentialKind?: string): Promise<{ success: boolean; isAdmin?: boolean; error?: string }> => {
     setState((prev) => ({ ...prev, isLoading: true, error: null }));
@@ -474,46 +484,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
   };
 
-  // 30-minute Session timeout management
+  // Persistent session: no 30-min timeout. Only re-check maintenance lock / block status on tab focus.
   useEffect(() => {
     if (!state.isAuthenticated) return;
 
-    // Server-verified admin sessions have a separate expiry and the student timer never expires; student sessions expire after 30 minutes
-    if (authService.isTimeoutExempt()) {
-      // Still check portal lock periodically, but no session timeout
-      const interval = setInterval(() => {
-        checkPortalLock(false);
-      }, 10000);
-      return () => clearInterval(interval);
-    }
-
-    if (authService.isSessionExpired()) {
-      logout();
-      return;
-    }
-
-    const remainingTime = authService.getRemainingSessionTime();
-
-    // Trigger logout when 30 minutes expire
-    const timer = setTimeout(() => {
-      logout();
-    }, remainingTime);
-
-    // Periodic check (every 3s) for session expiry (portal lock & block checks run on the primary timer)
-    const interval = setInterval(() => {
-      if (authService.isSessionExpired()) {
-        logout();
-      }
-    }, 3000);
-
-    // Immediate check on tab visibility change or window focus
     const handleVisibilityOrFocus = () => {
       if (document.visibilityState === 'visible') {
-        if (authService.isSessionExpired()) {
-          logout();
-        } else {
-          checkPortalLock(true);
-        }
+        checkPortalLock(false);
       }
     };
 
@@ -521,12 +498,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     window.addEventListener('focus', handleVisibilityOrFocus);
 
     return () => {
-      clearTimeout(timer);
-      clearInterval(interval);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       window.removeEventListener('focus', handleVisibilityOrFocus);
     };
-  }, [state.isAuthenticated, state.user]);
+  }, [state.isAuthenticated]);
 
   const clearError = () => {
     setState((prev) => ({ ...prev, error: null }));
@@ -545,6 +520,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ...state,
         loginWithGoogle,
         loginAsStudent,
+        exitStudentInspection,
         logout,
         clearError,
         updateUser,

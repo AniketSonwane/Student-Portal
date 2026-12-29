@@ -35,55 +35,34 @@ export const authService = {
   },
 
   /**
-   * Determine whether current session is exempt from the 30-minute session timeout.
-   * Any authenticated administrator session (including during student inspection)
-   * has its own server expiry. Only student sessions are subject to the 30-minute timeout.
+   * Sessions stay signed in indefinitely until explicit logout, account block, or maintenance lock.
    */
   isTimeoutExempt(): boolean {
-    const isAdmin = adminSheetService.isAdminAuthenticated();
-    const isInspecting = localStorage.getItem('student_portal_admin_inspecting') === 'true';
+    return true;
+  },
 
-    // 1. Admin inspecting student records never times out
-    if (isInspecting && isAdmin) {
-      return true;
-    }
-
-    // 2. If a student is logged in directly, they are strictly subject to the 30-min timeout
-    const currentStudent = this.getCurrentStudent();
-    if (currentStudent) {
-      return false;
-    }
-
-    // 3. Admin timeout is handled by the server
-    if (isAdmin) {
-      return true;
-    }
-
+  /**
+   * Client-side timeout disabled: users and admins stay logged in until they log out themselves.
+   */
+  isSessionExpired(): boolean {
     return false;
   },
 
   /**
-   * Check if current session has expired (after 30 minutes of login).
-   * The server enforces administrator expiry separately.
+   * Returns Infinity because automatic session timeout is disabled.
    */
-  isSessionExpired(): boolean {
-    if (this.isTimeoutExempt()) return false;
-
-    const loginTime = this.getLoginTime();
-    if (!loginTime) return true;
-    return Date.now() - loginTime >= SESSION_DURATION_MS;
+  getRemainingSessionTime(): number {
+    return Infinity;
   },
 
   /**
-   * Get remaining session time in milliseconds.
-   * Returns Infinity for primary administrator sessions.
+   * Clear ONLY student inspection/preview keys without touching the Admin session or calling server LOGOUT.
    */
-  getRemainingSessionTime(): number {
-    if (this.isTimeoutExempt()) return Infinity;
-
-    const loginTime = this.getLoginTime();
-    if (!loginTime) return 0;
-    return Math.max(0, SESSION_DURATION_MS - (Date.now() - loginTime));
+  exitStudentInspection(): void {
+    localStorage.removeItem('student_portal_admin_inspecting');
+    localStorage.removeItem(USER_KEY);
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(LOGIN_TIME_KEY);
   },
 
   async loginWithGoogle(credential: string, kind?: string): Promise<LoginResponse> {

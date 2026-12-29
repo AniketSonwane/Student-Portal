@@ -22,6 +22,8 @@ import { ROUTES } from '../../utils/constants';
 import { activityService } from '../../services/activityService';
 import { ALL_SEMESTERS } from '../../config/sheetsConfig';
 import { useAuth } from '../../hooks/useAuth';
+import { FilePreviewModal } from '../../components/semesterData/FilePreviewModal';
+import { parseSemesterFileName, SemesterDriveFile } from '../../services/semesterData';
 
 export const NoticesPage: React.FC = () => {
   const navigate = useNavigate();
@@ -100,14 +102,41 @@ export const NoticesPage: React.FC = () => {
   };
 
   // Helper to generate direct Google Drive download link
-  const getDownloadUrl = (url: string) => {
-    if (!url) return '';
+  const extractDriveFileId = (url: string): string | null => {
+    if (!url) return null;
     const match = url.match(/\/file\/d\/([a-zA-Z0-9_-]+)/) || url.match(/[?&]id=([a-zA-Z0-9_-]+)/);
-    if (match && match[1]) {
-      return `https://drive.google.com/uc?export=download&id=${match[1]}&confirm=t`;
+    return match && match[1] ? match[1] : null;
+  };
+
+  const getDownloadUrl = (url: string) => {
+    const id = extractDriveFileId(url);
+    if (id) {
+      return `https://drive.google.com/uc?export=download&id=${id}&confirm=t`;
     }
     return url;
   };
+
+  const previewDriveFile: SemesterDriveFile | null = useMemo(() => {
+    if (!previewDocument) return null;
+    const id = extractDriveFileId(previewDocument.url);
+    if (!id) return null;
+    const parsed = parseSemesterFileName(previewDocument.name || 'Document');
+    return {
+      id,
+      name: previewDocument.name || 'Notice Attachment',
+      semester: parsed.semester,
+      subject: 'NOTICE',
+      topic: previewDocument.name || 'Notice Attachment',
+      extension: parsed.extension,
+      fileType: parsed.fileType,
+      sizeBytes: 0,
+      formattedSize: '—',
+      lastUpdated: new Date().toISOString(),
+      viewUrl: `https://drive.google.com/file/d/${id}/view`,
+      previewUrl: `https://drive.google.com/file/d/${id}/preview`,
+      downloadUrl: `https://drive.google.com/uc?export=download&id=${id}&confirm=t`,
+    };
+  }, [previewDocument]);
 
   useEffect(() => {
     if (searchQuery.trim()) {
@@ -507,8 +536,10 @@ export const NoticesPage: React.FC = () => {
         </div>
       )}
 
-      {/* Document Preview Modal */}
-      {previewDocument && (
+      {/* Document Preview Modal (reuses upgraded FilePreviewModal for Drive files) */}
+      {previewDriveFile ? (
+        <FilePreviewModal file={previewDriveFile} onClose={() => setPreviewDocument(null)} />
+      ) : previewDocument ? (
         <div className="fixed inset-0 z-[60] flex items-center justify-center p-2 sm:p-4 bg-black/80 backdrop-blur-sm animate-fade-in">
           <div className="w-full max-w-4xl h-[86dvh] bg-white dark:bg-[#0E0E14] border border-slate-200 dark:border-[#282834] rounded-2xl shadow-2xl flex flex-col overflow-hidden">
             {/* Modal Header */}
@@ -565,7 +596,7 @@ export const NoticesPage: React.FC = () => {
             </div>
           </div>
         </div>
-      )}
+      ) : null}
     </div>
   );
 };

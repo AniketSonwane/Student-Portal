@@ -8,7 +8,7 @@ import { ROUTES } from '../../utils/constants';
 export const AdminInspectionBanner: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { user } = useAuth();
+  const { user, exitStudentInspection } = useAuth();
 
   const [isInspecting, setIsInspecting] = useState<boolean>(() => {
     return (
@@ -41,7 +41,7 @@ export const AdminInspectionBanner: React.FC = () => {
   }
 
   const handleBackToAdmin = () => {
-    localStorage.removeItem('student_portal_admin_inspecting');
+    exitStudentInspection();
     navigate(ROUTES.ADMIN);
   };
 

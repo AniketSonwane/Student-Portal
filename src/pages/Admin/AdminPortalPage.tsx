@@ -96,7 +96,19 @@ import { useAuth } from '../../hooks/useAuth';
 
 export const AdminPortalPage: React.FC = () => {
   const navigate = useNavigate();
-  const { loginAsStudent } = useAuth();
+  const { loginAsStudent, exitStudentInspection } = useAuth();
+
+  // If Admin navigated back to /admin from Student Preview (e.g. browser Back button),
+  // cleanly clear student preview keys without touching the Admin session.
+  useEffect(() => {
+    if (
+      adminSheetService.isAdminAuthenticated() &&
+      (localStorage.getItem('student_portal_admin_inspecting') === 'true' ||
+        (localStorage.getItem('student_portal_token') || '').startsWith('admin_inspect_'))
+    ) {
+      exitStudentInspection();
+    }
+  }, [exitStudentInspection]);
 
   // Admin Authentication State
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() =>

@@ -76,6 +76,11 @@ test('private records and admin writes through the function',async t=>{
     const msg=JSON.parse(options.body);
     calls.push(msg.op);
     if(msg.op==='access')return Response.json({success:true,locked:false,blocked:[],csv:'Sr,USN,Name,Email\n1,A1,First,'+email+'\n2,B2,Second,other@sbjit.edu.in'});
+    if(msg.op==='records_verified'){
+      if(msg.data.kind==='profile')return Response.json({success:true,student:{usn:'A1',email},csv:['Sr,USN,Name,Email\n1,A1,First,'+email+'\n2,B2,Second,other@sbjit.edu.in']});
+      return Response.json({success:true,student:{usn:'A1',email},csv:['USN,Name,SGPA\nA1,First,8.25\nB2,Second,9.25']});
+    }
+    if(msg.op==='get_verified')return Response.json({success:true,entries:[{usn:'A1'}]});
     if(msg.op==='GET')return Response.json({success:true,entries:[{usn:'B2'},{usn:'A1'}]});
     if(msg.op==='sheets')return Response.json({success:true,csv:['USN,Name,SGPA\nA1,First,8.25\nB2,Second,9.25']});
     return new Response('<html>unconfirmed</html>');
@@ -91,6 +96,8 @@ test('private records and admin writes through the function',async t=>{
   const seats = await handler({httpMethod:'GET',headers:{'x-portal':'1',cookie:'__Host-portal='+sign(email,Date.now()+60000,secret)},queryStringParameters:{action:'GET_EXAM_SEATING',semester:'4'}});
   assert.deepEqual(JSON.parse(seats.body).entries,[{usn:'A1'}]);
   assert.equal(calls.filter(c=>c==='POST').length,1);
+  assert.equal(calls.filter(c=>c==='records_verified').length,2);
+  assert.equal(calls.filter(c=>c==='get_verified').length,1);
 });
 test('anonymous requests and missing request header fail closed',async()=>{
   for (const headers of [{},{'x-portal':'1'}]){

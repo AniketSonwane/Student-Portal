@@ -301,9 +301,10 @@ export const examDatesService = {
     const sheetId = EXAM_DATES_SPREADSHEET_ID;
     if (sheetId && sheetId.trim().length > 5) {
       const endpoints = [
-        `https://docs.google.com/spreadsheets/d/${sheetId}/export?format=csv`,
         `https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq?tqx=out:csv&sheet=Sheet1`,
         `https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq?tqx=out:csv&sheet=Exam-Dates`,
+        `https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq?tqx=out:csv`,
+        `https://docs.google.com/spreadsheets/d/${sheetId}/export?format=csv`,
         `/.netlify/functions/marks?spreadsheetId=${encodeURIComponent(sheetId)}&sheet=Sheet1`,
       ];
 

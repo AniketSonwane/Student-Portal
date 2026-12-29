@@ -24,6 +24,52 @@ export interface SemesterDriveFile {
   previewUrl: string;         // Google Drive embedded preview iframe URL
   downloadUrl: string;        // Direct download URL
   folderName?: string;
+  mimeType?: string;
+}
+
+/**
+ * Determine file type using both extension and Google Drive MIME type
+ * (handles extensionless Drive uploads and Google Docs/Sheets/Slides).
+ */
+export function resolveFileType(extension: string, mimeType?: string): SemesterFileType {
+  const ext = String(extension || '').toLowerCase().trim();
+  const mime = String(mimeType || '').toLowerCase().trim();
+
+  if (mime === 'application/pdf' || ext === 'pdf') return 'pdf';
+  if (
+    mime.startsWith('image/') ||
+    ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'bmp', 'avif'].includes(ext)
+  ) {
+    return 'image';
+  }
+  if (
+    mime === 'application/vnd.google-apps.presentation' ||
+    mime.includes('presentation') ||
+    mime.includes('powerpoint') ||
+    ['ppt', 'pptx', 'pps', 'ppsx', 'odp'].includes(ext)
+  ) {
+    return 'ppt';
+  }
+  if (
+    mime === 'application/vnd.google-apps.spreadsheet' ||
+    mime.includes('spreadsheet') ||
+    mime.includes('ms-excel') ||
+    mime === 'text/csv' ||
+    ['xls', 'xlsx', 'xlsm', 'csv', 'ods'].includes(ext)
+  ) {
+    return 'excel';
+  }
+  if (
+    mime === 'application/vnd.google-apps.document' ||
+    mime.includes('wordprocessing') ||
+    mime.includes('msword') ||
+    mime === 'application/rtf' ||
+    mime.startsWith('text/') ||
+    ['doc', 'docx', 'txt', 'md', 'rtf', 'odt', 'log', 'json'].includes(ext)
+  ) {
+    return 'doc';
+  }
+  return 'other';
 }
 
 /**
@@ -43,7 +89,8 @@ export function formatFileSize(bytes: number): string {
  */
 export function parseSemesterFileName(
   fileName: string,
-  fallbackSemester: number = 3
+  fallbackSemester: number = 3,
+  mimeType?: string
 ): {
   semester: number;
   subject: string;
@@ -52,22 +99,13 @@ export function parseSemesterFileName(
   fileType: SemesterFileType;
 } {
   const lastDot = fileName.lastIndexOf('.');
-  const ext = lastDot !== -1 ? fileName.slice(lastDot + 1).toLowerCase() : '';
-  const baseName = lastDot !== -1 ? fileName.slice(0, lastDot) : fileName;
+  const rawExt = lastDot !== -1 ? fileName.slice(lastDot + 1).toLowerCase() : '';
+  // Guard against extensionless names containing slashes/spaces
+  const ext = /^[a-z0-9]{1,8}$/.test(rawExt) ? rawExt : '';
+  const baseName = ext && lastDot !== -1 ? fileName.slice(0, lastDot) : fileName;
 
-  // Determine fileType
-  let fileType: SemesterFileType = 'other';
-  if (ext === 'pdf') {
-    fileType = 'pdf';
-  } else if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'].includes(ext)) {
-    fileType = 'image';
-  } else if (['ppt', 'pptx', 'pps', 'odp'].includes(ext)) {
-    fileType = 'ppt';
-  } else if (['xls', 'xlsx', 'csv', 'ods'].includes(ext)) {
-    fileType = 'excel';
-  } else if (['doc', 'docx', 'txt', 'rtf', 'odt'].includes(ext)) {
-    fileType = 'doc';
-  }
+  // Determine fileType from both extension and MIME type
+  const fileType = resolveFileType(ext, mimeType);
 
   // Split baseName by dash/hyphen
   const parts = baseName.split(/[-–—]/).map((p) => p.trim()).filter(Boolean);
@@ -284,7 +322,7 @@ export const semesterDataService = {
           const json = await res.json();
           if (Array.isArray(json.files)) {
             const parsedFiles: SemesterDriveFile[] = json.files.map((raw: any) => {
-              const parsed = parseSemesterFileName(raw.name || '', semester);
+              const parsed = parseSemesterFileName(raw.name || '', semester, raw.mimeType);
               const sizeBytes = Number(raw.size) || 0;
               return {
                 id: raw.id,
@@ -300,6 +338,7 @@ export const semesterDataService = {
                 viewUrl: `https://drive.google.com/file/d/${raw.id}/view`,
                 previewUrl: `https://drive.google.com/file/d/${raw.id}/preview`,
                 downloadUrl: `https://drive.google.com/uc?export=download&id=${raw.id}&confirm=t`,
+                mimeType: raw.mimeType || undefined,
               };
             });
             this._cache.set(semester, { timestamp: Date.now(), files: parsedFiles });
@@ -328,7 +367,7 @@ export const semesterDataService = {
           const json = await res.json();
           if (json && json.success && Array.isArray(json.files)) {
             const parsedFiles: SemesterDriveFile[] = json.files.map((raw: any) => {
-              const parsed = parseSemesterFileName(raw.name || '', semester);
+              const parsed = parseSemesterFileName(raw.name || '', semester, raw.mimeType);
               return {
                 id: raw.id,
                 name: raw.name || '',
@@ -344,6 +383,7 @@ export const semesterDataService = {
                 previewUrl: raw.previewUrl || `https://drive.google.com/file/d/${raw.id}/preview`,
                 downloadUrl: raw.downloadUrl || `https://drive.google.com/uc?export=download&id=${raw.id}&confirm=t`,
                 folderName: raw.folderName,
+                mimeType: raw.mimeType || undefined,
               };
             });
 

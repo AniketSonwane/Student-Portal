@@ -11,7 +11,7 @@ export function clearPrivateData() {
   pending.clear();
   for (const storage of [sessionStorage, localStorage]) {
     for (const key of Object.keys(storage)) {
-      if (/^student_portal_(attendance_|profile_cache|admin_|change_requests|user$|token$|login_time$)/.test(key)) storage.removeItem(key);
+      if (/^student_portal_(attendance_|profile_cache|forms_cache|admin_|change_requests|user$|token$|login_time$)/.test(key)) storage.removeItem(key);
     }
   }
   window.dispatchEvent(new Event('portal-session-change'));
@@ -40,8 +40,9 @@ export async function portalFetch(resource: string | URL | Request, options:Requ
     }
     if (id !== generation) throw new Error('Session changed.');
     if (res.status === 401 && !String(options.body).includes('"LOGIN"') && (localStorage.getItem('student_portal_user') || localStorage.getItem('student_portal_admin_user'))) {
+      const onAdmin = location.pathname.startsWith('/admin');
       clearPrivateData();
-      location.replace('/login');
+      location.replace(onAdmin ? '/admin' : '/login');
     }
     if (!res.ok && method === 'POST' && typeof options.body === 'string' && options.body.startsWith('{"action":"LOGIN",')) {
       if (res.status === 401 || res.status === 403) {

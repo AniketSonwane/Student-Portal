@@ -8,6 +8,10 @@ import {
 } from '../types/forms';
 
 const CACHE_TTL_MS = 60 * 1000;
+const PERSIST_TTL_MS = 10 * 60 * 1000;
+const FORMS_LIST_LS_KEY = 'student_portal_forms_cache_list';
+const FORMS_SINGLE_LS_PREFIX = 'student_portal_forms_cache_item_';
+
 let studentFormsCache: { semester: number; data: PortalForm[]; ts: number } | null = null;
 let adminFormsCache: { data: PortalForm[]; ts: number } | null = null;
 let studentFormsInFlight: { key: string; promise: Promise<FormsListResponse> } | null = null;
@@ -15,12 +19,39 @@ const singleFormCache = new Map<string, { form: PortalForm; ts: number }>();
 
 const ENDPOINT = '/api/admin-proxy';
 
+function readPersisted<T>(key: string, maxAgeMs: number): T | null {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { data: T; ts: number };
+    if (!parsed || typeof parsed.ts !== 'number' || Date.now() - parsed.ts > maxAgeMs) {
+      return null;
+    }
+    return parsed.data;
+  } catch {
+    return null;
+  }
+}
+
+function writePersisted<T>(key: string, data: T): void {
+  try {
+    localStorage.setItem(key, JSON.stringify({ data, ts: Date.now() }));
+  } catch {}
+}
+
 export const formsService = {
   clearCache(): void {
     studentFormsCache = null;
     adminFormsCache = null;
     studentFormsInFlight = null;
     singleFormCache.clear();
+    try {
+      for (const k of Object.keys(localStorage)) {
+        if (k.startsWith('student_portal_forms_cache')) {
+          localStorage.removeItem(k);
+        }
+      }
+    } catch {}
   },
 
   wasRecentlyFetched(semester: number, windowMs: number = 10000): boolean {
@@ -32,8 +63,15 @@ export const formsService = {
   },
 
   getCachedSingleForm(formId: string): PortalForm | null {
-    const entry = singleFormCache.get(formId);
-    if (entry && Date.now() - entry.ts < 30 * 1000) return entry.form;
+    const cleanId = (formId || '').trim();
+    if (!cleanId) return null;
+    const entry = singleFormCache.get(cleanId);
+    if (entry && Date.now() - entry.ts < PERSIST_TTL_MS) return entry.form;
+    const persisted = readPersisted<PortalForm>(`${FORMS_SINGLE_LS_PREFIX}${cleanId}`, PERSIST_TTL_MS);
+    if (persisted) {
+      singleFormCache.set(cleanId, { form: persisted, ts: Date.now() });
+      return persisted;
+    }
     return null;
   },
 
@@ -41,6 +79,7 @@ export const formsService = {
     const cleanId = (formId || '').trim();
     if (!cleanId || !form) return;
     singleFormCache.set(cleanId, { form, ts: Date.now() });
+    writePersisted(`${FORMS_SINGLE_LS_PREFIX}${cleanId}`, form);
   },
 
   getCachedStudentForms(semester: number): PortalForm[] | null {
@@ -50,6 +89,14 @@ export const formsService = {
       Date.now() - studentFormsCache.ts < CACHE_TTL_MS
     ) {
       return studentFormsCache.data;
+    }
+    const persisted = readPersisted<{ semester: number; forms: PortalForm[] }>(
+      FORMS_LIST_LS_KEY,
+      PERSIST_TTL_MS
+    );
+    if (persisted && persisted.semester === semester && Array.isArray(persisted.forms)) {
+      studentFormsCache = { semester, data: persisted.forms, ts: 0 }; // Stale so caller refreshes silently
+      return persisted.forms;
     }
     return null;
   },
@@ -68,11 +115,17 @@ export const formsService = {
 
     if (!forceRefresh) {
       if (cleanFormId) {
-        const cachedOne = this.getCachedSingleForm(cleanFormId);
-        if (cachedOne) return { success: true, data: [cachedOne] };
-      } else {
-        const cached = this.getCachedStudentForms(semester);
-        if (cached) return { success: true, data: cached };
+        const memOne = singleFormCache.get(cleanFormId);
+        if (memOne && Date.now() - memOne.ts < CACHE_TTL_MS) {
+          return { success: true, data: [memOne.form] };
+        }
+      } else if (
+        studentFormsCache &&
+        studentFormsCache.semester === semester &&
+        studentFormsCache.ts > 0 &&
+        Date.now() - studentFormsCache.ts < CACHE_TTL_MS
+      ) {
+        return { success: true, data: studentFormsCache.data };
       }
       if (studentFormsInFlight && studentFormsInFlight.key === key) {
         return studentFormsInFlight.promise;
@@ -88,9 +141,12 @@ export const formsService = {
         if (json?.success && Array.isArray(json.forms)) {
           const list = json.forms as PortalForm[];
           if (cleanFormId) {
-            if (list[0]) singleFormCache.set(cleanFormId, { form: list[0], ts: Date.now() });
+            if (list[0]) {
+              this.seedSingleForm(cleanFormId, list[0]);
+            }
           } else {
             studentFormsCache = { semester, data: list, ts: Date.now() };
+            writePersisted(FORMS_LIST_LS_KEY, { semester, forms: list });
           }
           return { success: true, data: list };
         }
