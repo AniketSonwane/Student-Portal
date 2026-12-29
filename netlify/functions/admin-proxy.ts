@@ -116,13 +116,56 @@ export const handlePortal = async (event:Event) => {
     const token = event.headers.cookie?.match(/(?:^|;\s*)__Host-portal=([^;]+)/)?.[1] || '';
     if (action === 'GET_BLOCKED_USERS' && !token) return reply({success:true,blocked:[]});
     const email = login ? await identity(input) : session(token,secret);
+    // Fast single round-trip path for student SUBMIT_FORM (verifies lock, blocklist, and roster inside Apps Script)
+    if (!login && method === 'POST' && action === 'SUBMIT_FORM') {
+      const adminList = [env('ADMIN_EMAIL'),env('ADMIN_EMAILS')].join(',').toLowerCase().split(/[,;\s]+/).filter(Boolean);
+      if (!adminList.includes(email)) {
+        requireAccess(typeof input.formId === 'string' && input.formId.length > 0 && input.formId.length < 120);
+        requireAccess(input.answers && typeof input.answers === 'object' && !Array.isArray(input.answers));
+        const res = await bridge('submit_form_verified', {
+          email,
+          admin: sheet('ADMIN'),
+          profile: sheet('PROFILE'),
+          formId: input.formId,
+          answers: input.answers,
+          prefilled: input.prefilled && typeof input.prefilled === 'object' ? input.prefilled : {},
+          resubmit: input.resubmit === true,
+        });
+        if (res.success === false && res.code === 'ACCESS_DENIED') {
+          return reply({success:false,error:'Access denied. Check your college account or sign in again.'},403);
+        }
+        if (res.success === false && res.code) {
+          return reply({success:false,code:res.code,error:res.error || 'Could not submit form.'}, res.code === 'ALREADY_SUBMITTED' ? 409 : 400);
+        }
+        if (res.success !== true) throw new Error();
+        return reply(res);
+      }
+    }
     const {student} = await access(email);
     authenticated = true;
     if (login || action === 'SESSION') {
       requireAccess(!input.adminOnly || !student);
       const seconds = student ? 1800 : 28800;
       if (login) cookie(sign(email,Date.now()+seconds*1000,secret),seconds);
-      return reply({success:true,student,email,isAdmin:!student});
+      let prefetchedForm: unknown = null;
+      if (login && student && typeof input.prefetchFormId === 'string' && input.prefetchFormId.trim()) {
+        try {
+          const cleanId = input.prefetchFormId.trim().slice(0, 120);
+          const fRes = await bridge('GET', {
+            action: 'GET_FORMS',
+            spreadsheetId: sheet('ADMIN'),
+            semester: student.current_semester,
+            usn: student.usn,
+            formId: cleanId,
+          });
+          if (fRes?.success && Array.isArray(fRes.forms) && fRes.forms[0]) {
+            prefetchedForm = fRes.forms[0];
+          }
+        } catch {
+          // Never block sign-in if form prefetch fails
+        }
+      }
+      return reply({success:true,student,email,isAdmin:!student,...(prefetchedForm ? { prefetchedForm } : {})});
     }
     if (action === 'PROBE') {
       requireAccess(!student && input.spreadsheetId && Object.entries(process.env).some(([key,value]) =>

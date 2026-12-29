@@ -58,6 +58,45 @@ const getDeadlineMeta = (deadline?: string): { expired: boolean; label: string; 
 const getPrefillLabel = (key: FormPrefillKey): string =>
   FORM_PREFILL_OPTIONS.find((p) => p.key === key)?.label || key.toUpperCase();
 
+const isFormClosedCheck = (form: PortalForm): boolean => {
+  if (form.status !== 'OPEN') return true;
+  const dl = getDeadlineMeta(form.deadline);
+  return Boolean(dl?.expired);
+};
+
+const buildFormPrefillValues = (
+  user: { name?: string; college_email?: string; google_email?: string; usn?: string; current_semester?: number; phone?: string } | null,
+  form?: PortalForm,
+  asResubmit = false
+): Record<string, string> => {
+  const base: Record<string, string> = {
+    name: user?.name || '',
+    email: user?.college_email || user?.google_email || '',
+    usn: user?.usn || '',
+    semester: user?.current_semester ? `Semester ${user.current_semester}` : '',
+    phone: user?.phone || '',
+  };
+  if (asResubmit && form && !form.prefilledLocked && form.previousPrefilled) {
+    Object.assign(base, form.previousPrefilled);
+  }
+  return base;
+};
+
+const buildFormInitialAnswers = (
+  form: PortalForm,
+  asResubmit = false
+): Record<string, string | string[]> => {
+  const out: Record<string, string | string[]> = {};
+  form.fields.forEach((f) => {
+    if (asResubmit && form.previousAnswers && form.previousAnswers[f.id] !== undefined) {
+      out[f.id] = form.previousAnswers[f.id];
+    } else {
+      out[f.id] = f.type === 'checkbox' ? [] : '';
+    }
+  });
+  return out;
+};
+
 export const FormsPage: React.FC = () => {
   const { user } = useAuth();
   const navigate = useNavigate();
@@ -70,15 +109,34 @@ export const FormsPage: React.FC = () => {
   const isStandalone = Boolean(deepLinkFormId);
   const semester = user?.current_semester || 3;
 
+  // Check cached single form synchronously so deep links render the form on frame 1
+  const initialCachedDeepLink = useMemo(() => {
+    if (!deepLinkFormId) return null;
+    const one = formsService.getCachedSingleForm(deepLinkFormId);
+    if (one) return one;
+    const all = formsService.getCachedStudentForms(semester);
+    return all?.find((f) => f.id === deepLinkFormId) || null;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const initialCanAutoOpen =
+    Boolean(initialCachedDeepLink) &&
+    !isFormClosedCheck(initialCachedDeepLink!) &&
+    (!initialCachedDeepLink!.alreadySubmitted ||
+      Boolean(initialCachedDeepLink!.allowResubmit) ||
+      initialCachedDeepLink!.allowMultiple);
+
+  const initialAutoResubmit =
+    initialCanAutoOpen &&
+    Boolean(initialCachedDeepLink?.alreadySubmitted) &&
+    Boolean(initialCachedDeepLink?.allowResubmit);
+
   const [forms, setForms] = useState<PortalForm[]>(() => {
-    if (deepLinkFormId) {
-      const one = formsService.getCachedSingleForm(deepLinkFormId);
-      if (one) return [one];
-    }
+    if (deepLinkFormId && initialCachedDeepLink) return [initialCachedDeepLink];
     return formsService.getCachedStudentForms(semester) || [];
   });
   const [isLoading, setIsLoading] = useState<boolean>(() => {
-    if (deepLinkFormId) return !formsService.getCachedSingleForm(deepLinkFormId);
+    if (deepLinkFormId) return !initialCachedDeepLink;
     return !formsService.hasCachedStudentForms(semester);
   });
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -86,12 +144,22 @@ export const FormsPage: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [filter, setFilter] = useState<FormFilter>('ALL');
 
-  // Active form filling state
-  const [activeForm, setActiveForm] = useState<PortalForm | null>(null);
-  const [isResubmitting, setIsResubmitting] = useState<boolean>(false);
+  // Active form filling state (initialized synchronously if deep-link form is cached)
+  const [activeForm, setActiveForm] = useState<PortalForm | null>(() =>
+    initialCanAutoOpen ? initialCachedDeepLink : null
+  );
+  const [isResubmitting, setIsResubmitting] = useState<boolean>(initialAutoResubmit);
   const [isOpeningResubmit, setIsOpeningResubmit] = useState<boolean>(false);
-  const [prefilledValues, setPrefilledValues] = useState<Record<string, string>>({});
-  const [answers, setAnswers] = useState<Record<string, string | string[]>>({});
+  const [prefilledValues, setPrefilledValues] = useState<Record<string, string>>(() =>
+    initialCanAutoOpen && initialCachedDeepLink
+      ? buildFormPrefillValues(user, initialCachedDeepLink, initialAutoResubmit)
+      : {}
+  );
+  const [answers, setAnswers] = useState<Record<string, string | string[]>>(() =>
+    initialCanAutoOpen && initialCachedDeepLink
+      ? buildFormInitialAnswers(initialCachedDeepLink, initialAutoResubmit)
+      : {}
+  );
   const [validationError, setValidationError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submittedSuccess, setSubmittedSuccess] = useState<{
@@ -102,6 +170,43 @@ export const FormsPage: React.FC = () => {
     updated: boolean;
   } | null>(null);
 
+  if (initialCanAutoOpen && initialCachedDeepLink && !deepLinkHandledRef.current) {
+    deepLinkHandledRef.current = initialCachedDeepLink.id;
+  }
+
+  const applyDeepLinkTarget = (list: PortalForm[], targetId: string) => {
+    const target = list.find((f) => f.id === targetId);
+    if (!target) {
+      deepLinkHandledRef.current = targetId;
+      setDeepLinkNotice('The requested form is unavailable, hidden, or not assigned to your semester.');
+      return;
+    }
+    deepLinkHandledRef.current = targetId;
+    if (isFormClosedCheck(target)) {
+      setDeepLinkNotice(`"${target.title}" is currently closed and no longer accepting responses.`);
+      return;
+    }
+    if (target.alreadySubmitted && target.allowResubmit) {
+      setPrefilledValues(buildFormPrefillValues(user, target, true));
+      setAnswers(buildFormInitialAnswers(target, true));
+      setIsResubmitting(true);
+      setDeepLinkNotice(null);
+      setActiveForm(target);
+      activityService.trackItemOpen('Forms', `Resubmitting form: ${target.title}`);
+      return;
+    }
+    if (target.alreadySubmitted && !target.allowMultiple) {
+      setDeepLinkNotice(`You have already submitted "${target.title}".`);
+      return;
+    }
+    setPrefilledValues(buildFormPrefillValues(user, target, false));
+    setAnswers(buildFormInitialAnswers(target, false));
+    setIsResubmitting(false);
+    setDeepLinkNotice(null);
+    setActiveForm(target);
+    activityService.trackItemOpen('Forms', `Opened form: ${target.title}`);
+  };
+
   const loadForms = async (forceRefresh = false, onlyFormId?: string) => {
     const targetId = (onlyFormId ?? '').trim() || undefined;
     if (!forceRefresh) {
@@ -109,6 +214,9 @@ export const FormsPage: React.FC = () => {
         const cachedOne = formsService.getCachedSingleForm(targetId);
         if (cachedOne) {
           setForms([cachedOne]);
+          if (deepLinkHandledRef.current !== targetId) {
+            applyDeepLinkTarget([cachedOne], targetId);
+          }
           setIsLoading(false);
           return;
         }
@@ -129,6 +237,9 @@ export const FormsPage: React.FC = () => {
       const res = await formsService.fetchStudentForms(semester, forceRefresh, targetId);
       if (res.success && res.data) {
         setForms(res.data);
+        if (targetId && deepLinkHandledRef.current !== targetId) {
+          applyDeepLinkTarget(res.data, targetId);
+        }
       } else {
         setLoadError(res.error || 'Could not load available forms right now.');
       }
@@ -270,11 +381,7 @@ export const FormsPage: React.FC = () => {
     !loadError &&
     deepLinkHandledRef.current !== deepLinkFormId;
 
-  const isFormClosed = (form: PortalForm): boolean => {
-    if (form.status !== 'OPEN') return true;
-    const dl = getDeadlineMeta(form.deadline);
-    return Boolean(dl?.expired);
-  };
+  const isFormClosed = isFormClosedCheck;
 
   const counts = useMemo(() => {
     let pending = 0;
@@ -636,6 +743,15 @@ export const FormsPage: React.FC = () => {
     }
   };
 
+  // Minimal headerless loader when opening a standalone form link before the form arrives
+  if (isStandalone && !activeForm && !deepLinkNotice && !loadError && (isLoading || isResolvingDeepLink)) {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-4 bg-transparent">
+        <LoadingState message="Opening your form..." />
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-transparent text-slate-900 dark:text-slate-100 flex flex-col justify-between transition-colors duration-200">
       {/* Top Sticky Header */}
@@ -645,11 +761,11 @@ export const FormsPage: React.FC = () => {
             <Button
               variant="ghost"
               size="sm"
-              onClick={() => (activeForm ? closeActiveForm() : navigate(ROUTES.DASHBOARD))}
+              onClick={() => (activeForm && !isStandalone ? closeActiveForm() : navigate(ROUTES.DASHBOARD))}
               leftIcon={<ArrowLeft className="w-4 h-4" />}
               className="inline-flex px-2 sm:px-3 text-xs flex-shrink-0 min-h-[36px]"
             >
-              <span className="hidden sm:inline">{activeForm ? 'All Forms' : 'Dashboard'}</span>
+              <span className="hidden sm:inline">{activeForm && !isStandalone ? 'All Forms' : 'Dashboard'}</span>
             </Button>
             <div className="hidden sm:block h-4 w-px bg-slate-200 dark:bg-zinc-800 flex-shrink-0" />
 
@@ -658,12 +774,12 @@ export const FormsPage: React.FC = () => {
                 <FileText className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#F8D299]" />
               </div>
               <h1 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white leading-tight truncate">
-                {activeForm ? activeForm.title : 'Forms'}
+                {activeForm ? activeForm.title : isStandalone ? 'Form' : 'Forms'}
               </h1>
             </div>
           </div>
 
-          {!activeForm && (
+          {!activeForm && !isStandalone && (
             <div className="relative flex-1 min-w-0 max-w-xs sm:max-w-md mx-1 sm:mx-3">
               <div className="relative flex items-center min-w-0">
                 <Search className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-400 dark:text-zinc-400 absolute left-3 pointer-events-none" />
@@ -689,7 +805,7 @@ export const FormsPage: React.FC = () => {
           )}
 
           <div className="flex items-center gap-1.5 sm:gap-2 flex-shrink-0">
-            {!activeForm && (
+            {!activeForm && !isStandalone && (
               <button
                 type="button"
                 onClick={() => void loadForms(true)}
@@ -709,7 +825,7 @@ export const FormsPage: React.FC = () => {
 
       {/* Main Content */}
       <main className="max-w-5xl mx-auto w-full px-3 sm:px-6 py-4 sm:py-6 pb-24 sm:pb-10 flex-1 space-y-4 sm:space-y-5">
-        {deepLinkNotice && !activeForm && (
+        {!isStandalone && deepLinkNotice && !activeForm && (
           <div
             role="status"
             className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/50 text-amber-800 dark:text-amber-200 text-xs sm:text-sm font-semibold flex items-center justify-between gap-2"
@@ -735,7 +851,31 @@ export const FormsPage: React.FC = () => {
             </button>
           </div>
         )}
-        {activeForm ? (
+        {isStandalone && !activeForm && deepLinkNotice ? (
+          <div className="max-w-lg mx-auto mt-10 rounded-2xl border border-amber-200 dark:border-amber-800/50 bg-white dark:bg-[#151621] p-6 sm:p-8 text-center shadow-card dark:shadow-card-dark space-y-4">
+            <div className="w-12 h-12 rounded-2xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/40 text-amber-600 dark:text-amber-300 flex items-center justify-center mx-auto">
+              <AlertCircle className="w-6 h-6" />
+            </div>
+            <p className="text-sm font-bold text-slate-900 dark:text-white leading-relaxed">
+              {deepLinkNotice}
+            </p>
+            <div className="flex items-center justify-center gap-2.5 flex-wrap pt-1">
+              <Button variant="primary" size="sm" onClick={() => navigate(ROUTES.DASHBOARD)}>
+                Go to Dashboard
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setDeepLinkNotice(null);
+                  setSearchParams({}, { replace: true });
+                }}
+              >
+                View All Forms
+              </Button>
+            </div>
+          </div>
+        ) : activeForm ? (
           submittedSuccess ? (
             <div className="max-w-xl mx-auto rounded-2xl border border-emerald-200 dark:border-emerald-800/50 bg-white dark:bg-[#151621] p-6 sm:p-8 text-center shadow-card dark:shadow-card-dark space-y-4">
               <div className="w-14 h-14 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/40 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto">
@@ -893,7 +1033,7 @@ export const FormsPage: React.FC = () => {
               <div className="flex items-center justify-between gap-3 pt-1">
                 <button
                   type="button"
-                  onClick={closeActiveForm}
+                  onClick={() => (isStandalone ? navigate(ROUTES.DASHBOARD) : closeActiveForm())}
                   className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-[#282A3A] text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1E202E] text-sm font-semibold cursor-pointer"
                 >
                   Cancel

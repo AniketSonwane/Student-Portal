@@ -1,6 +1,9 @@
 import { LoginResponse, Student } from '../types/auth';
 import { signIn, signOut } from './portal';
 import { adminSheetService } from './adminSheetService';
+import { formsService } from './formsService';
+import { peekPostLoginRedirect, ROUTES } from '../utils/constants';
+import { PortalForm } from '../types/forms';
 
 const TOKEN_KEY = 'student_portal_token';
 const USER_KEY = 'student_portal_user';
@@ -84,12 +87,27 @@ export const authService = {
   },
 
   async loginWithGoogle(credential: string, kind?: string): Promise<LoginResponse> {
-    const {isAdmin, student, email} = await signIn(credential,kind === 'access');
+    let prefetchFormId: string | undefined;
+    try {
+      const pending = peekPostLoginRedirect();
+      const urlParams = new URLSearchParams(window.location.search);
+      const fromRedirect = urlParams.get('redirect') || pending || '';
+      if (fromRedirect.startsWith(ROUTES.FORMS) && fromRedirect.includes('?')) {
+        prefetchFormId = new URLSearchParams(fromRedirect.split('?')[1]).get('form') || undefined;
+      } else if (window.location.pathname === ROUTES.FORMS) {
+        prefetchFormId = urlParams.get('form') || undefined;
+      }
+    } catch {}
+
+    const {isAdmin, student, email, prefetchedForm} = await signIn(credential, kind === 'access', false, prefetchFormId);
     if (isAdmin) {
       adminSheetService.setAdminAuthenticated(true, {email,name:'Administrator'});
       return {success:true,isAdmin:true};
     }
     if (!student) return {success:false,error:{code:'DENIED',message:'Unable to confirm enrollment.'}};
+    if (prefetchFormId && prefetchedForm && typeof prefetchedForm === 'object') {
+      formsService.seedSingleForm(prefetchFormId, prefetchedForm as PortalForm);
+    }
     localStorage.setItem(USER_KEY, JSON.stringify(student));
     localStorage.setItem(TOKEN_KEY, 'session');
     this.setLoginTime();

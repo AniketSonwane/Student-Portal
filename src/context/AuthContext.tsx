@@ -417,14 +417,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           (typeof window !== 'undefined' && window.location.pathname === ROUTES.FORMS) ||
           Boolean(pendingRedirect && pendingRedirect.startsWith(ROUTES.FORMS));
         if (isFormsDeepLink) {
-          // Prioritize loading ONLY the requested form ahead of dashboard & notification calls
+          // Only fetch if LOGIN didn't already return and seed the requested form
           let targetFormId: string | undefined;
           try {
             const targetUrl = pendingRedirect || (window.location.pathname + window.location.search);
             const q = targetUrl.includes('?') ? targetUrl.split('?')[1] : '';
             targetFormId = new URLSearchParams(q).get('form') || undefined;
           } catch {}
-          void formsService.fetchStudentForms(result.data.student.current_semester || 3, true, targetFormId);
+          if (targetFormId && !formsService.getCachedSingleForm(targetFormId)) {
+            void formsService.fetchStudentForms(result.data.student.current_semester || 3, true, targetFormId);
+          }
         } else {
           prefetchStudentPortalData(result.data.student);
           void notificationService.fetchNotifications(true);

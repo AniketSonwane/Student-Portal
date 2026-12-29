@@ -6635,11 +6635,11 @@ function deleteFormFromSheet(customId, formId, trashSheet) {
   return { success: false, error: "Form not found" };
 }
 
-function submitFormResponse(customId, payload) {
+function submitFormResponse(customId, payload, preopenedAdminSS) {
   var formId = String((payload && payload.formId) || "").trim();
   if (!formId) return { success: false, code: "VALIDATION_ERROR", error: "Form ID is required." };
 
-  var ss = getAdminSpreadsheet(customId);
+  var ss = preopenedAdminSS || getAdminSpreadsheet(customId);
   if (!ss) return { success: false, error: "Could not open Admin spreadsheet." };
 
   var lock = LockService.getScriptLock();
@@ -6961,6 +6961,70 @@ function doPost(e) {
       var roster = SpreadsheetApp.openById(data.profile).getSheets()[0];
       return jsonResponse({success:true,csv:portalCsv_(roster),locked:String(lock[1]).toUpperCase()==='TRUE',
         blocked:blocked ? blocked.getDataRange().getDisplayValues() : []});
+    }
+    if (message.op === 'submit_form_verified') {
+      var cleanEmail = String(data.email || '').trim().toLowerCase();
+      if (!/^[^@\s]+@sbjit\.edu\.in$/.test(cleanEmail)) {
+        return jsonResponse({success:false,code:'ACCESS_DENIED',error:'Access denied.'});
+      }
+      var sAdmin = SpreadsheetApp.openById(data.admin);
+      var sSettings = sAdmin.getSheetByName('Settings').getDataRange().getDisplayValues();
+      var sLock = sSettings.find(function(row){return String(row[0]).trim().toLowerCase() === 'is_locked';});
+      if (!sLock || !/^(true|false)$/i.test(sLock[1]) || String(sLock[1]).toUpperCase() === 'TRUE') {
+        return jsonResponse({success:false,code:'ACCESS_DENIED',error:'Portal is locked.'});
+      }
+      var semRow = sSettings.find(function(row){return String(row[0]).trim().toLowerCase() === 'current_semester';});
+      var activeSem = semRow ? (parseInt(String(semRow[1] || '3'), 10) || 3) : 3;
+
+      var sBlockedSheet = getBlockedUsersSheet(sAdmin, false);
+      var sBlocked = sBlockedSheet ? sBlockedSheet.getDataRange().getDisplayValues() : [];
+
+      var pRows = SpreadsheetApp.openById(data.profile).getSheets()[0].getDataRange().getDisplayValues();
+      var matches = [];
+      for (var pi = 1; pi < pRows.length; pi++) {
+        var pr = pRows[pi];
+        if (!pr || pr.length < 4 || !pr[1]) continue;
+        if (String(pr[3] || '').trim().toLowerCase() === cleanEmail) {
+          matches.push(pr);
+        }
+      }
+      if (matches.length !== 1) {
+        return jsonResponse({success:false,code:'ACCESS_DENIED',error:'Access denied.'});
+      }
+      var m = matches[0];
+      var mUsn = String(m[1] || '').trim();
+      if (!mUsn || mUsn.toLowerCase() === 'na') {
+        return jsonResponse({success:false,code:'ACCESS_DENIED',error:'Access denied.'});
+      }
+      var usnCount = 0;
+      for (var ui = 1; ui < pRows.length; ui++) {
+        if (String((pRows[ui] && pRows[ui][1]) || '').trim().toLowerCase() === mUsn.toLowerCase()) usnCount++;
+      }
+      if (usnCount !== 1) {
+        return jsonResponse({success:false,code:'ACCESS_DENIED',error:'Access denied.'});
+      }
+      var ids = [cleanEmail, mUsn.toLowerCase(), String(m[4] || '').trim().toLowerCase()].filter(Boolean);
+      var isBlocked = sBlocked.some(function(row){
+        return ids.indexOf(String((row && row[1]) || '').trim().toLowerCase()) !== -1;
+      });
+      if (isBlocked) {
+        return jsonResponse({success:false,code:'ACCESS_DENIED',error:'Account is blocked.'});
+      }
+      var mPhone = String(m[5] || '').trim();
+      var verifiedStudent = {
+        usn: mUsn,
+        name: String(m[2] || '').trim(),
+        email: cleanEmail,
+        semester: activeSem,
+        phone: mPhone.toLowerCase() === 'na' ? '' : mPhone
+      };
+      return jsonResponse(submitFormResponse(data.admin, {
+        formId: data.formId,
+        answers: data.answers,
+        prefilled: data.prefilled,
+        resubmit: data.resubmit === true,
+        student: verifiedStudent
+      }, sAdmin));
     }
     if (message.op === 'probe') {
       var book = SpreadsheetApp.openById(data.id);

@@ -27,7 +27,7 @@ export async function bridge(op:string, data:unknown, target = 'GOOGLE_SHEETS_AD
   const userValidationError =
     result &&
     result.success === false &&
-    ['ALREADY_SUBMITTED', 'FORM_CLOSED', 'DEADLINE_PASSED', 'VALIDATION_ERROR'].includes(result.code);
+    ['ALREADY_SUBMITTED', 'FORM_CLOSED', 'DEADLINE_PASSED', 'VALIDATION_ERROR', 'ACCESS_DENIED'].includes(result.code);
   if (!result || (result.success === false && !userValidationError)) {
     console.error('Apps Script rejected request or returned invalid JSON. Check deployment and shared secret.');
     throw new Error();

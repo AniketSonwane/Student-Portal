@@ -79,8 +79,17 @@ export async function records<T>(kind:string, options:object = {}):Promise<{succ
     return {success:false,data:[],error:'Could not load '+kind+'. Check your connection and retry.'};
   }
 }
-export async function signIn(credential:string,accessToken=false,adminOnly=false):Promise<{student:Student|null;email:string;isAdmin:boolean}> {
-  const result = await callPortal({action:'LOGIN',credential,accessToken,adminOnly});
+export async function signIn(
+  credential:string,
+  accessToken=false,
+  adminOnly=false,
+  prefetchFormId?:string
+):Promise<{student:Student|null;email:string;isAdmin:boolean;prefetchedForm?:unknown}> {
+  const payload: Record<string, unknown> = {action:'LOGIN',credential,accessToken,adminOnly};
+  if (prefetchFormId && prefetchFormId.trim()) {
+    payload.prefetchFormId = prefetchFormId.trim().slice(0, 120);
+  }
+  const result = await callPortal(payload);
   clearPrivateData();
   return result;
 }

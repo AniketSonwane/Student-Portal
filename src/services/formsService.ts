@@ -37,6 +37,12 @@ export const formsService = {
     return null;
   },
 
+  seedSingleForm(formId: string, form: PortalForm): void {
+    const cleanId = (formId || '').trim();
+    if (!cleanId || !form) return;
+    singleFormCache.set(cleanId, { form, ts: Date.now() });
+  },
+
   getCachedStudentForms(semester: number): PortalForm[] | null {
     if (
       studentFormsCache &&
