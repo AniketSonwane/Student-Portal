@@ -7,8 +7,9 @@ import { profileService } from '../services/profile';
 import { prefetchStudentPortalData, resetPrefetchState } from '../services/prefetchService';
 import { activityService } from '../services/activityService';
 import { notificationService } from '../services/notificationService';
+import { formsService } from '../services/formsService';
 import { BlockedUser, PortalSettings, PortalSectionKey, PortalSectionStatus, PortalSectionsConfig } from '../types/admin';
-import { ROUTES } from '../utils/constants';
+import { peekPostLoginRedirect, ROUTES } from '../utils/constants';
 
 export interface BlockedSessionInfo {
   userId: string;
@@ -404,8 +405,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           error: null,
         });
         activityService.startNewSession(result.data.student);
-        prefetchStudentPortalData(result.data.student);
-        void notificationService.fetchNotifications(true);
+        const pendingRedirect = peekPostLoginRedirect();
+        const isFormsDeepLink =
+          (typeof window !== 'undefined' && window.location.pathname === ROUTES.FORMS) ||
+          Boolean(pendingRedirect && pendingRedirect.startsWith(ROUTES.FORMS));
+        if (isFormsDeepLink) {
+          // Prioritize loading the student's form ahead of dashboard & notification calls
+          void formsService.fetchStudentForms(result.data.student.current_semester || 3, true);
+          setTimeout(() => {
+            void notificationService.fetchNotifications(true);
+          }, 3000);
+        } else {
+          prefetchStudentPortalData(result.data.student);
+          void notificationService.fetchNotifications(true);
+        }
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('portal:student-logged-in', { detail: result.data.student }));
         }

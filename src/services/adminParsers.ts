@@ -15,6 +15,7 @@ export const DEFAULT_PORTAL_SECTIONS: PortalSectionsConfig = {
   faculty_directory: 'enabled',
   seating: 'enabled',
   assignments: 'enabled',
+  forms: 'enabled',
   notices: 'enabled',
   settings: 'enabled',
 };

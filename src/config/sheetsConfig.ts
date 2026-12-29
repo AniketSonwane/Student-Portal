@@ -185,3 +185,11 @@ export const GOOGLE_DRIVE_API_KEY =
 export const ACTIVITY_LOGS_DRIVE_FOLDER_ID =
   (import.meta.env.VITE_GOOGLE_DRIVE_ACTIVITY_LOGS_FOLDER_ID as string) ||
   '';
+
+export const FORMS_DRIVE_FOLDER_ID =
+  (import.meta.env.VITE_GOOGLE_DRIVE_FORMS_FOLDER_ID as string) ||
+  '';
+
+export const FORMS_DRIVE_FOLDER_URL = FORMS_DRIVE_FOLDER_ID
+  ? `https://drive.google.com/drive/folders/${FORMS_DRIVE_FOLDER_ID}`
+  : '';

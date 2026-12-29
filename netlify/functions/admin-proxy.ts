@@ -34,7 +34,8 @@ async function identity(input: Payload) {
 const datasets = new Map(Object.entries({
   GET_NOTICES:'NOTICES', GET_ACADEMIC_CALENDAR:'ACADEMIC_CALENDAR', GET_EVENTS:'EVENTS',
   GET_FACULTY_DIRECTORY:'FACULTY', GET_ASSIGNMENTS:'ASSIGNMENTS', GET_EXAM_SEATING:'SEATING',
-  GET_NOTIFICATIONS:'ADMIN', GET_STUDENT_REQUESTS:'ADMIN', GET_SEMESTER_FILES:'ADMIN', GET_STUDY_MATERIAL:'ADMIN'
+  GET_NOTIFICATIONS:'ADMIN', GET_STUDENT_REQUESTS:'ADMIN', GET_SEMESTER_FILES:'ADMIN', GET_STUDY_MATERIAL:'ADMIN',
+  GET_FORMS:'ADMIN'
 }));
 export function studentAction(input:Payload, student:Student, method:string) {
   const action = input.action;
@@ -55,6 +56,23 @@ export function studentAction(input:Payload, student:Student, method:string) {
   }
   if (action === 'ADD_LOG') {
     return {...base,log:{...input.log,usn:student.usn,student_name:student.name,email:student.college_email,status:'SUCCESS',timestamp:new Date().toISOString()}};
+  }
+  if (action === 'SUBMIT_FORM') {
+    requireAccess(typeof input.formId === 'string' && input.formId.length > 0 && input.formId.length < 120);
+    requireAccess(input.answers && typeof input.answers === 'object' && !Array.isArray(input.answers));
+    return {
+      ...base,
+      formId: input.formId,
+      answers: input.answers,
+      prefilled: input.prefilled && typeof input.prefilled === 'object' ? input.prefilled : {},
+      student: {
+        usn: student.usn,
+        name: student.name,
+        email: student.college_email || student.google_email || '',
+        semester: student.current_semester,
+        phone: student.phone || '',
+      },
+    };
   }
   requireAccess(action === 'ADD_REQUEST' || action === 'ADD_REQUESTS_BATCH');
   const items = action === 'ADD_REQUEST' ? [input.request] : input.requests;
@@ -109,13 +127,20 @@ export const handlePortal = async (event:Event) => {
     }
     if (action === 'RECORDS') return reply({success:true,data:await records(input,student)});
     if (student && action === 'GET_BLOCKED_USERS') return reply({success:true,blocked:[]});
-    const data = student ? studentAction(input,student,method) : {...input,spreadsheetId:input.spreadsheetId || sheet('ADMIN')};
+    const data = student ? studentAction(input,student,method) : {
+      ...input,
+      spreadsheetId: input.spreadsheetId || sheet('ADMIN'),
+      ...(action === 'SAVE_FORM' || action === 'DUPLICATE_FORM' ? { folderId: input.folderId || env('GOOGLE_DRIVE_FORMS_FOLDER_ID') } : {}),
+    };
     const target = action === 'SAVE_TIMETABLE' ? 'GOOGLE_SHEETS_TIMETABLE_API_URL' :
       ['ADD_EXAM_DATE','EDIT_EXAM_DATE','UPDATE_EXAM_DATE','DELETE_EXAM_DATE'].includes(action) ?
       'GOOGLE_SHEETS_EXAM_DATES_API_URL' : 'GOOGLE_SHEETS_ADMIN_API_URL';
     const result = await bridge(method,data,target);
     if (student && action === 'GET_EXAM_SEATING') {
       return reply({success:true,entries:result.entries.filter((row:Payload)=>normalized(row.usn)===normalized(student.usn))});
+    }
+    if (action === 'SUBMIT_FORM' && result.success === false && result.code) {
+      return reply({success:false,code:result.code,error:result.error || 'Could not submit form.'}, result.code === 'ALREADY_SUBMITTED' ? 409 : 400);
     }
     if (method === 'POST' && result.success !== true) throw new Error();
     return reply(result);

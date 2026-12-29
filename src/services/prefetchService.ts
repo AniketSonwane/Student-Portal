@@ -3,6 +3,7 @@ import { marksService } from './marks';
 import { attendanceService } from './attendance';
 import { timetableService } from './timetable';
 import { examDatesService } from './examDates';
+import { peekPostLoginRedirect, ROUTES } from '../utils/constants';
 
 
 const PREFETCH_COOLDOWN_MS = 90 * 1000; // 90 seconds per USN
@@ -23,9 +24,18 @@ function scheduleIdle(task: () => void, fallbackDelayMs = 80): void {
   }
 }
 
-// Warm the current dashboard only.
+// Warm the current dashboard only. Skip when opening a direct form link so GET_FORMS runs first.
 export function prefetchStudentPortalData(student: Student | null | undefined): void {
   if (!student?.usn) return;
+  if (typeof window !== 'undefined') {
+    const redirect = peekPostLoginRedirect();
+    if (
+      window.location.pathname === ROUTES.FORMS ||
+      (redirect && redirect.startsWith(ROUTES.FORMS))
+    ) {
+      return;
+    }
+  }
 
   const cleanUsn = student.usn.trim().toUpperCase();
   const now = Date.now();

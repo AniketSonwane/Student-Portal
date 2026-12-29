@@ -1,3 +1,4 @@
+import { mountGoogleButton } from '../../services/googleIdentity';
 import { Workspace } from './Workspace';
 import { compressImageFile } from '../../utils/noticeFiles';
 import { signIn, signOut } from '../../services/portal';
@@ -83,6 +84,7 @@ const AdminScheduleStatusModal = React.lazy(() => import('../../components/admin
 const AdminFacultyDirectoryModal = React.lazy(() => import('../../components/admin/AdminFacultyDirectoryModal').then(m=>({default:m.AdminFacultyDirectoryModal})));
 const AdminSeatingModal = React.lazy(() => import('../../components/admin/AdminSeatingModal').then(m=>({default:m.AdminSeatingModal})));
 const AdminAssignmentsModal = React.lazy(() => import('../../components/admin/AdminAssignmentsModal').then(m=>({default:m.AdminAssignmentsModal})));
+const AdminFormsModal = React.lazy(() => import('../../components/admin/AdminFormsModal').then(m=>({default:m.AdminFormsModal})));
 const AdminSystemHealthModal = React.lazy(() => import('../../components/admin/AdminSystemHealthModal').then(m=>({default:m.AdminSystemHealthModal})));
 const AdminAnalyticsModal = React.lazy(() => import('../../components/admin/AdminAnalyticsModal').then(m=>({default:m.AdminAnalyticsModal})));
 const AdminMarksFinderModal = React.lazy(() => import('../../components/admin/AdminMarksFinderModal').then(m=>({default:m.AdminMarksFinderModal})));
@@ -147,6 +149,7 @@ export const AdminPortalPage: React.FC = () => {
   const [showFacultyDirectoryModal, setShowFacultyDirectoryModal] = useState(false);
   const [showSeatingModal, setShowSeatingModal] = useState(false);
   const [showAssignmentsModal, setShowAssignmentsModal] = useState(false);
+  const [showFormsModal, setShowFormsModal] = useState(false);
   const [showSystemHealthModal, setShowSystemHealthModal] = useState(false);
   const [showAnalyticsModal, setShowAnalyticsModal] = useState(false);
   const [showMarksFinderModal, setShowMarksFinderModal] = useState(false);
@@ -1312,67 +1315,23 @@ export const AdminPortalPage: React.FC = () => {
     }
   }, [isAuthenticated]);
 
-  // Initialize Google Sign-In specifically for Admin Gate
   useEffect(() => {
     if (isAuthenticated) return;
-
-    const initAdminGoogle = () => {
-      const clientId = import.meta.env.VITE_GOOGLE_CLIENT_ID || '';
-      if (clientId && window.google?.accounts?.id && adminGsiButtonRef.current) {
-        try {
-          window.google.accounts.id.initialize({
-            client_id: clientId,
-            callback: async (response: any) => {
-              if (response.credential) {
-                try {
-                  setGoogleLoading(true);
-                  setGoogleError('');
-                  const { email } = await signIn(response.credential, false, true);
-                  const userObj = { email, name:'Administrator' };
-                  adminSheetService.setAdminAuthenticated(true, userObj);
-                  setAdminUser(userObj);
-                  setIsAuthenticated(true);
-                } catch {
-                  setGoogleError('Could not confirm administrator access.');
-                } finally {
-                  setGoogleLoading(false);
-                }
-              }
-            },
-            auto_select: false,
-            cancel_on_tap_outside: true,
-          });
-
-          adminGsiButtonRef.current.innerHTML = '';
-          const containerW = adminGsiButtonRef.current.clientWidth || 280;
-          const buttonWidth = Math.min(300, Math.max(200, Math.floor(containerW - 12)));
-          window.google.accounts.id.renderButton(adminGsiButtonRef.current, {
-            type: 'standard',
-            theme: document.documentElement.classList.contains('dark') ? 'filled_black' : 'outline',
-            size: 'large',
-            width: buttonWidth,
-            text: 'signin_with',
-            shape: 'rectangular',
-            logo_alignment: 'left',
-          });
-          setHasAdminGsiButton(true);
-        } catch (err) {
-          console.warn('Admin Google GSI error:', err);
-        }
+    return mountGoogleButton(adminGsiButtonRef.current, theme, 'signin_with', async credential => {
+      try {
+        setGoogleLoading(true);
+        setGoogleError('');
+        const { email } = await signIn(credential, false, true);
+        const userObj = { email, name:'Administrator' };
+        adminSheetService.setAdminAuthenticated(true, userObj);
+        setAdminUser(userObj);
+        setIsAuthenticated(true);
+      } catch {
+        setGoogleError('Could not confirm administrator access.');
+      } finally {
+        setGoogleLoading(false);
       }
-    };
-
-    if (window.google?.accounts?.id) {
-      initAdminGoogle();
-    } else {
-      const interval = setInterval(() => {
-        if (window.google?.accounts?.id) {
-          clearInterval(interval);
-          initAdminGoogle();
-        }
-      }, 200);
-      return () => clearInterval(interval);
-    }
+    }, setHasAdminGsiButton);
   }, [isAuthenticated, theme]);
 
   const handleAdminGoogleClick = () => {
@@ -1902,6 +1861,7 @@ export const AdminPortalPage: React.FC = () => {
             classes:()=>{setEditorSemester(activeCurrentSemester);setShowTimetableEditorModal(true)},
             schedule:()=>setShowScheduleStatusModal(true),exams:()=>setShowExamDatesManagerModal(true),
             seating:()=>setShowSeatingModal(true),assignments:()=>setShowAssignmentsModal(true),
+            forms:()=>setShowFormsModal(true),
             calendar:()=>setShowAcademicCalendarModal(true),notices:()=>setShowNoticesManagerModal(true),
             notifications:()=>setShowNotificationsModal(true),
             files:()=>{setSemDataUploadSemester(activeCurrentSemester);setShowSemesterDataUploadModal(true)},
@@ -5398,6 +5358,8 @@ export const AdminPortalPage: React.FC = () => {
                       return <Armchair className="w-4 h-4 text-purple-500" />;
                     case 'assignments':
                       return <ClipboardList className="w-4 h-4 text-violet-500" />;
+                    case 'forms':
+                      return <FileText className="w-4 h-4 text-[#8048A8] dark:text-[#D1A7FF]" />;
                     case 'semester_data':
                       return <Layers className="w-4 h-4 text-cyan-500" />;
                     case 'study_material':
@@ -5617,6 +5579,15 @@ export const AdminPortalPage: React.FC = () => {
         isOpen={showAssignmentsModal}
         initialSemester={activeCurrentSemester}
         onClose={() => setShowAssignmentsModal(false)}
+      />
+      </React.Suspense>}
+
+      {/* MODAL 17b: Admin Forms Builder & Responses Manager */}
+      {showFormsModal && <React.Suspense fallback={<div role="status" className="fixed inset-0 z-50 grid place-items-center bg-black/40 text-white">Loading tool…</div>}>
+      <AdminFormsModal
+        isOpen={showFormsModal}
+        adminEmail={adminUser?.email || APP_CONFIG.adminEmail}
+        onClose={() => setShowFormsModal(false)}
       />
       </React.Suspense>}
 

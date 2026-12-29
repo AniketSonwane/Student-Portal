@@ -10,6 +10,7 @@ import {
   EVENTS_SPREADSHEET_ID,
   EXAM_DATES_SPREADSHEET_ID,
   FACULTY_DIRECTORY_SPREADSHEET_ID,
+  FORMS_DRIVE_FOLDER_ID,
   GOOGLE_DRIVE_API_KEY,
   NOTICES_ROOT_DRIVE_FOLDER_ID,
   NOTICES_SPREADSHEET_ID,
@@ -378,6 +379,11 @@ export const systemHealthService = {
         id: 'drive-notices',
         name: 'Notices Attachments Folder',
         folderId: NOTICES_ROOT_DRIVE_FOLDER_ID,
+      }),
+      probeDriveFolder({
+        id: 'drive-forms',
+        name: 'Forms Spreadsheets Folder',
+        folderId: FORMS_DRIVE_FOLDER_ID,
       }),
       probeDriveFolder({
         id: 'drive-semdata-root',

@@ -20,6 +20,7 @@ const EventsPage = React.lazy(() => import('./pages/Events/EventsPage').then(mod
 const FacultyDirectoryPage = React.lazy(() => import('./pages/FacultyDirectory/FacultyDirectoryPage').then(module => ({ default: module.FacultyDirectoryPage })));
 const ExamSeatingPage = React.lazy(() => import('./pages/Seating/ExamSeatingPage').then(module => ({ default: module.ExamSeatingPage })));
 const AssignmentsPage = React.lazy(() => import('./pages/Assignments/AssignmentsPage').then(module => ({ default: module.AssignmentsPage })));
+const FormsPage = React.lazy(() => import('./pages/Forms/FormsPage').then(module => ({ default: module.FormsPage })));
 const NoticesPage = React.lazy(() => import('./pages/Notices/NoticesPage').then(module => ({ default: module.NoticesPage })));
 const SettingsPage = React.lazy(() => import('./pages/Settings/SettingsPage').then(module => ({ default: module.SettingsPage })));
 const TermsPage = React.lazy(() => import('./pages/Terms/TermsPage').then(module => ({ default: module.TermsPage })));
@@ -34,7 +35,12 @@ import { ActivityTracker } from './components/common/ActivityTracker';
 import { GlobalNotificationHost } from './components/common/NotificationModal';
 import { InstallAppPrompt } from './components/common/InstallAppPrompt';
 import { adminSheetService } from './services/adminSheetService';
-import { ROUTES } from './utils/constants';
+import {
+  getSafeRedirectPath,
+  peekPostLoginRedirect,
+  ROUTES,
+  savePostLoginRedirect,
+} from './utils/constants';
 
 // Protected Route Guard
 function PortalBackground() {
@@ -58,11 +64,13 @@ function ConnectionStatus() {
 
 const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { isAuthenticated, isLoading, isPortalLocked, blockedInfo } = useAuth();
+  const location = useLocation();
 
   if (isLoading) {
+    const isFormLink = location.pathname === ROUTES.FORMS && new URLSearchParams(location.search).has('form');
     return (
       <div className="min-h-screen flex items-center justify-center bg-transparent">
-        <LoadingState message="Verifying student authorization..." />
+        <LoadingState message={isFormLink ? 'Opening your form...' : 'Verifying student authorization...'} />
       </div>
     );
   }
@@ -70,13 +78,26 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) =
   const isInspecting = localStorage.getItem('student_portal_admin_inspecting') === 'true';
   const isAdmin = adminSheetService.isAdminAuthenticated();
 
+  const intendedPath = `${location.pathname}${location.search}${location.hash}`;
+  const safeRedirect = getSafeRedirectPath(intendedPath);
+  const loginRedirectTo =
+    safeRedirect && location.pathname !== ROUTES.DASHBOARD
+      ? `${ROUTES.LOGIN}?redirect=${encodeURIComponent(safeRedirect)}`
+      : ROUTES.LOGIN;
+
   // If portal is locked and user is not an administrator / inspecting, redirect to login
   if (isPortalLocked && !isInspecting && !isAdmin) {
-    return <Navigate to={ROUTES.LOGIN} replace />;
+    if (safeRedirect && location.pathname !== ROUTES.DASHBOARD) {
+      savePostLoginRedirect(safeRedirect);
+    }
+    return <Navigate to={loginRedirectTo} replace />;
   }
 
   if (!isAuthenticated && !blockedInfo) {
-    return <Navigate to={ROUTES.LOGIN} replace />;
+    if (safeRedirect && location.pathname !== ROUTES.DASHBOARD) {
+      savePostLoginRedirect(safeRedirect);
+    }
+    return <Navigate to={loginRedirectTo} replace />;
   }
 
   return <>{children}</>;
@@ -133,6 +154,7 @@ const SectionRouteGuard: React.FC<{
 // Public Route Guard (prevents logged in users from seeing login again)
 const PublicRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { isAuthenticated, isLoading, isPortalLocked } = useAuth();
+  const location = useLocation();
 
   if (isLoading) {
     return (
@@ -146,7 +168,9 @@ const PublicRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const isAdmin = adminSheetService.isAdminAuthenticated();
 
   if (isAuthenticated && (!isPortalLocked || isInspecting || isAdmin)) {
-    return <Navigate to={ROUTES.DASHBOARD} replace />;
+    const queryRedirect = getSafeRedirectPath(new URLSearchParams(location.search).get('redirect'));
+    const storedRedirect = peekPostLoginRedirect();
+    return <Navigate to={queryRedirect || storedRedirect || ROUTES.DASHBOARD} replace />;
   }
 
   return <>{children}</>;
@@ -328,6 +352,16 @@ export const App: React.FC = () => {
                     <ProtectedRoute>
                       <SectionRouteGuard sectionKey="assignments" title="Assignments & Deadlines">
                         <AssignmentsPage />
+                      </SectionRouteGuard>
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path={ROUTES.FORMS}
+                  element={
+                    <ProtectedRoute>
+                      <SectionRouteGuard sectionKey="forms" title="Forms">
+                        <FormsPage />
                       </SectionRouteGuard>
                     </ProtectedRoute>
                   }

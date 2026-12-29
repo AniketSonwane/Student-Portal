@@ -69,6 +69,7 @@ export type PortalSectionKey =
   | 'faculty_directory'
   | 'seating'
   | 'assignments'
+  | 'forms'
   | 'notices'
   | 'settings';
 
@@ -93,6 +94,7 @@ export const PORTAL_SECTION_DEFINITIONS: PortalSectionDefinition[] = [
   { key: 'faculty_directory', label: 'Faculty Directory', description: 'Subject faculty contacts, seating rooms & batches' },
   { key: 'seating', label: 'Exam Seating', description: 'Daily exam room allotment, bench layout & seat numbers' },
   { key: 'assignments', label: 'Assignments & Deadlines', description: 'Semester assignments, due dates & linked Semester Data docs' },
+  { key: 'forms', label: 'Forms', description: 'Student surveys, registrations & feedback forms' },
   { key: 'semester_data', label: 'Semester Data', description: 'Curriculum files, notes & lab manuals' },
   { key: 'study_material', label: 'Study Material', description: 'Semester folders, notes, PYQs & references' },
   { key: 'profile', label: 'Profile', description: 'Student personal & contact records' },

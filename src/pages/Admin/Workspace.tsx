@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Activity, Shield, Armchair, Bell, BookOpen, CalendarDays, CalendarCheck, ChartColumn,
-  ChevronRight, ClipboardList, Clock3, Database, FileCheck2, FolderOpen, GraduationCap, History,
+  ChevronRight, ClipboardList, Clock3, Database, FileCheck2, FileText, FolderOpen, GraduationCap, History,
   LayoutDashboard, LockKeyhole, LogOut, Megaphone, Menu, PanelTop, RefreshCw, Search,
   ShieldBan, Sparkles, UserRound, Users, X, type LucideIcon
 } from 'lucide-react';
@@ -18,6 +18,7 @@ const tools = [
   {action:'Manage Exam Dates',id:'exams',title:'Exam dates',detail:'Dates, times and venues',group:'Calendar',icon:CalendarCheck},
   {action:'Upload Seating',id:'seating',title:'Exam seating',detail:'Rooms and seat allocations',group:'Academics',icon:Armchair},
   {action:'Manage Assignments',id:'assignments',title:'Assignments',detail:'Tasks and deadlines',group:'Academics',icon:ClipboardList},
+  {action:'Manage Forms',id:'forms',title:'Forms',detail:'Create forms and view analysis',group:'Academics',icon:FileText},
   {action:'Find Marks',id:'marks',title:'Marks finder',detail:'Results and subject toppers',group:'Academics',icon:FileCheck2},
   {action:'Switch Sheet',id:'attendance',title:'Attendance',detail:'Database and format',group:'Academics',icon:Database},
   {action:'Manage Files',id:'files',title:'Semester files',detail:'Upload and organize resources',group:'Academics',icon:FolderOpen},

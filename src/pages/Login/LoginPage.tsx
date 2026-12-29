@@ -1,5 +1,6 @@
+import { mountGoogleButton } from '../../services/googleIdentity';
 import React, { useState, useEffect, useRef } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import {
   ShieldAlert,
   Mail,
@@ -9,14 +10,36 @@ import {
 import { useTheme } from '../../hooks/useTheme';
 import { useAuth } from '../../hooks/useAuth';
 import { SignInFrame, GoogleSignInButton } from '../../components/common/SignInFrame';
-import { APP_CONFIG, ROUTES } from '../../utils/constants';
+import {
+  APP_CONFIG,
+  consumePostLoginRedirect,
+  getSafeRedirectPath,
+  ROUTES,
+  savePostLoginRedirect,
+} from '../../utils/constants';
 
 export const LoginPage: React.FC = () => {
   const { loginWithGoogle, isLoading, error, clearError, isPortalLocked, lockReason, checkPortalLock } = useAuth();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const { theme } = useTheme();
+  const redirectTargetRef = useRef<string | null>(
+    getSafeRedirectPath(searchParams.get('redirect'))
+  );
   const signIn = useRef({ loginWithGoogle, navigate });
-  const renderedTheme = useRef<string | null>(null);
+
+  // Persist URL redirect param in sessionStorage and preload FormsPage chunk when redirecting to a form
+  useEffect(() => {
+    const paramTarget = getSafeRedirectPath(searchParams.get('redirect'));
+    const target = paramTarget || redirectTargetRef.current;
+    if (paramTarget) {
+      redirectTargetRef.current = paramTarget;
+      savePostLoginRedirect(paramTarget);
+    }
+    if (target && target.startsWith(ROUTES.FORMS)) {
+      void import('../Forms/FormsPage');
+    }
+  }, [searchParams]);
 
   // Keep the SDK callback current without replacing its iframe on portal updates.
   React.useLayoutEffect(() => {
@@ -41,69 +64,22 @@ export const LoginPage: React.FC = () => {
 
   }, []);
 
-  // Initialize Google Identity Services if client ID is configured
   useEffect(() => {
-    const clientId = import.meta.env.VITE_GOOGLE_CLIENT_ID || '';
-    if (!clientId || clientId.includes('your_google_client_id')) return;
-
-    const initGoogleAuth = () => {
-      if (window.google?.accounts?.id && gsiButtonRef.current && renderedTheme.current !== theme) {
-        try {
-          window.google.accounts.id.initialize({
-            client_id: clientId,
-            callback: async (response: any) => {
-              if (response.credential) {
-                setSubmitting(true);
-                setLocalError(null);
-
-
-                const { loginWithGoogle, navigate } = signIn.current;
-                const res = await loginWithGoogle(response.credential);
-                setSubmitting(false);
-                if (res.isAdmin) {
-                  navigate(ROUTES.ADMIN);
-                } else if (res.success) {
-                  navigate(ROUTES.DASHBOARD);
-                }
-              }
-            },
-            auto_select: false,
-            cancel_on_tap_outside: true,
-          });
-
-          if (gsiButtonRef.current) {
-            gsiButtonRef.current.innerHTML = '';
-            const containerW = gsiButtonRef.current.clientWidth || 280;
-            const buttonWidth = Math.min(300, Math.max(200, Math.floor(containerW - 12)));
-            window.google.accounts.id.renderButton(gsiButtonRef.current, {
-              type: 'standard',
-              theme: theme === 'dark' ? 'filled_black' : 'outline',
-              size: 'large',
-              width: buttonWidth,
-              text: 'continue_with',
-              shape: 'rectangular',
-              logo_alignment: 'left',
-            });
-            renderedTheme.current = theme;
-            setHasGsiButton(true);
-          }
-        } catch (err) {
-          console.warn('Google Identity Services init error:', err);
-        }
+    return mountGoogleButton(gsiButtonRef.current, theme, 'continue_with', async credential => {
+      setSubmitting(true);
+      setLocalError(null);
+      const { loginWithGoogle, navigate } = signIn.current;
+      const res = await loginWithGoogle(credential);
+      setSubmitting(false);
+      if (res.isAdmin) {
+        consumePostLoginRedirect();
+        navigate(ROUTES.ADMIN);
+      } else if (res.success) {
+        const target = redirectTargetRef.current || consumePostLoginRedirect() || ROUTES.DASHBOARD;
+        consumePostLoginRedirect();
+        navigate(target, { replace: true });
       }
-    };
-
-    if (window.google?.accounts?.id) {
-      initGoogleAuth();
-    } else {
-      const interval = setInterval(() => {
-        if (window.google?.accounts?.id) {
-          clearInterval(interval);
-          initGoogleAuth();
-        }
-      }, 200);
-      return () => clearInterval(interval);
-    }
+    }, setHasGsiButton);
   }, [theme]);
 
   const handleGoogleSignInClick = () => {
@@ -144,9 +120,12 @@ export const LoginPage: React.FC = () => {
                 const res = await loginWithGoogle(tokenResponse.access_token, 'access');
                 setSubmitting(false);
                 if (res.isAdmin) {
+                  consumePostLoginRedirect();
                   navigate(ROUTES.ADMIN);
                 } else if (res.success) {
-                  navigate(ROUTES.DASHBOARD);
+                  const target = redirectTargetRef.current || consumePostLoginRedirect() || ROUTES.DASHBOARD;
+                  consumePostLoginRedirect();
+                  navigate(target, { replace: true });
                 }
               } catch (fetchErr: any) {
                 setSubmitting(false);

@@ -20,6 +20,7 @@ import {
   UserCheck,
   Armchair,
   ClipboardList,
+  FileText,
 } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth';
 import { marksService } from '../../services/marks';
@@ -357,6 +358,16 @@ export const DashboardPage: React.FC = () => {
                 iconBoxHoverClass: goldIconBoxHover,
                 titleHoverClass: goldTitleHover,
                 icon: <ClipboardList className={goldIconClass} />,
+              },
+              {
+                key: 'forms',
+                title: 'Forms',
+                subtitle: 'Surveys & submissions',
+                onClick: () => navigate(ROUTES.FORMS),
+                cardHoverClass: goldCardHover,
+                iconBoxHoverClass: goldIconBoxHover,
+                titleHoverClass: goldTitleHover,
+                icon: <FileText className={goldIconClass} />,
               },
               {
                 key: 'marks',

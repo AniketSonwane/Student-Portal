@@ -59,6 +59,12 @@ test('student change requests use server identity and pending status',()=>{
   assert.equal(out.request.student_usn,'A1');
   assert.equal(out.request.status,'PENDING');
   assert.throws(()=>studentAction({action:'SET_LOCK'},student,'POST'));
+  const formOut = studentAction({action:'SUBMIT_FORM',formId:'frm-1',answers:{q1:'ok'},student:{usn:'B2',name:'Fake'}},student,'POST');
+  assert.equal(formOut.student.usn,'A1');
+  assert.equal(formOut.student.name,'Example');
+  assert.equal(formOut.student.email,email);
+  assert.throws(()=>studentAction({action:'SAVE_FORM',form:{title:'X'}},student,'POST'));
+  assert.throws(()=>studentAction({action:'DELETE_FORM',formId:'frm-1'},student,'POST'));
 });
 test('attendance thresholds',()=>{
   const rows = parseAttendance('Sr,USN,Name,Average\n1,A1,First,75\n2,B2,Second,65\n3,C3,Third,64.9',4,'total_only');

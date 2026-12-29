@@ -50,6 +50,7 @@ const getSectionKeyForRoute = (route: string): PortalSectionKey | null => {
   if (route === ROUTES.FACULTY_DIRECTORY) return 'faculty_directory';
   if (route === ROUTES.SEATING) return 'seating';
   if (route === ROUTES.ASSIGNMENTS) return 'assignments';
+  if (route === ROUTES.FORMS) return 'forms';
   if (route === ROUTES.MARKS) return 'marks';
   if (route === ROUTES.ATTENDANCE) return 'attendance';
   if (route === ROUTES.TIMETABLE) return 'timetable';

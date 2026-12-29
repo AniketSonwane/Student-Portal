@@ -26,6 +26,8 @@ const getSectionNameForPath = (pathname: string): string | null => {
       return 'Exam Seating';
     case ROUTES.ASSIGNMENTS:
       return 'Assignments & Deadlines';
+    case ROUTES.FORMS:
+      return 'Forms';
     case ROUTES.STUDY_MATERIAL:
       return 'Study Material';
     case ROUTES.NOTICES:

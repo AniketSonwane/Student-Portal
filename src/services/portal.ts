@@ -49,7 +49,15 @@ export async function portalFetch(resource: string | URL | Request, options:Requ
       }
       throw new SignInError('The portal sign-in service is unavailable (HTTP ' + res.status + '). Please contact the administrator.');
     }
-    if (!res.ok) throw new Error([401,403].includes(res.status) ? 'Access denied. Check your college account.' : 'Could not confirm the operation. Refresh and try again.');
+    if (!res.ok) {
+      if ((res.status === 400 || res.status === 409) && method === 'POST') {
+        const body = await res.clone().json().catch(() => null);
+        if (body?.error && body?.code) {
+          throw new Error(String(body.error));
+        }
+      }
+      throw new Error([401,403].includes(res.status) ? 'Access denied. Check your college account.' : 'Could not confirm the operation. Refresh and try again.');
+    }
     if (method === 'POST' && (await res.clone().json()).success !== true) throw new Error('Save not confirmed.');
     return res;
   };
