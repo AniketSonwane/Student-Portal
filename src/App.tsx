@@ -217,6 +217,14 @@ const GlobalBlockedUserHandler: React.FC = () => {
   );
 };
 
+function StandaloneAwareChrome({ children }: { children: React.ReactNode }) {
+  const { pathname, search } = useLocation();
+  const isStandaloneForm =
+    pathname === ROUTES.FORMS && new URLSearchParams(search).has('form');
+  if (isStandaloneForm) return null;
+  return <>{children}</>;
+}
+
 export const App: React.FC = () => {
   return (
     <ThemeProvider>
@@ -237,11 +245,15 @@ export const App: React.FC = () => {
             {/* Local-first student activity logger (syncs to Drive after 2 mins idle) */}
             <ActivityTracker />
 
-            {/* Live Notification Toast & Notification Center Modal */}
-            <GlobalNotificationHost />
+            {/* Live Notification Toast & Notification Center Modal (skipped on standalone form links) */}
+            <StandaloneAwareChrome>
+              <GlobalNotificationHost />
+            </StandaloneAwareChrome>
 
             {/* Admin Inspection Banner: Displays Back to Admin Dashboard button */}
-            <AdminInspectionBanner />
+            <StandaloneAwareChrome>
+              <AdminInspectionBanner />
+            </StandaloneAwareChrome>
 
             <div className="flex-1 flex flex-col w-full min-w-0">
               <React.Suspense fallback={<LoadingState message="Loading page…" />}><Routes>
@@ -436,11 +448,11 @@ export const App: React.FC = () => {
             {/* Global Developer Attribution Footer Centered on All Pages */}
             <Footer />
 
-            {/* Standalone App Install Prompt */}
-            <InstallAppPrompt />
-
-            {/* Mobile Navigation Bar */}
-            <BottomNav />
+            {/* Standalone App Install Prompt & Mobile Navigation Bar (skipped on standalone form links) */}
+            <StandaloneAwareChrome>
+              <InstallAppPrompt />
+              <BottomNav />
+            </StandaloneAwareChrome>
         </div>
         </BrowserRouter>
       </AuthProvider>

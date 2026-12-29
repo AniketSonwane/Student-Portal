@@ -67,14 +67,20 @@ export const FormsPage: React.FC = () => {
   const deepLinkRefreshedRef = useRef<string | null>(null);
   const [deepLinkNotice, setDeepLinkNotice] = useState<string | null>(null);
 
+  const isStandalone = Boolean(deepLinkFormId);
   const semester = user?.current_semester || 3;
 
-  const [forms, setForms] = useState<PortalForm[]>(
-    () => formsService.getCachedStudentForms(semester) || []
-  );
-  const [isLoading, setIsLoading] = useState<boolean>(
-    () => !formsService.hasCachedStudentForms(semester)
-  );
+  const [forms, setForms] = useState<PortalForm[]>(() => {
+    if (deepLinkFormId) {
+      const one = formsService.getCachedSingleForm(deepLinkFormId);
+      if (one) return [one];
+    }
+    return formsService.getCachedStudentForms(semester) || [];
+  });
+  const [isLoading, setIsLoading] = useState<boolean>(() => {
+    if (deepLinkFormId) return !formsService.getCachedSingleForm(deepLinkFormId);
+    return !formsService.hasCachedStudentForms(semester);
+  });
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -82,6 +88,8 @@ export const FormsPage: React.FC = () => {
 
   // Active form filling state
   const [activeForm, setActiveForm] = useState<PortalForm | null>(null);
+  const [isResubmitting, setIsResubmitting] = useState<boolean>(false);
+  const [isOpeningResubmit, setIsOpeningResubmit] = useState<boolean>(false);
   const [prefilledValues, setPrefilledValues] = useState<Record<string, string>>({});
   const [answers, setAnswers] = useState<Record<string, string | string[]>>({});
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -90,15 +98,27 @@ export const FormsPage: React.FC = () => {
     formTitle: string;
     submittedAt?: string;
     allowMultiple: boolean;
+    allowResubmit: boolean;
+    updated: boolean;
   } | null>(null);
 
-  const loadForms = async (forceRefresh = false) => {
+  const loadForms = async (forceRefresh = false, onlyFormId?: string) => {
+    const targetId = (onlyFormId ?? '').trim() || undefined;
     if (!forceRefresh) {
-      const cached = formsService.getCachedStudentForms(semester);
-      if (cached) {
-        setForms(cached);
-        setIsLoading(false);
-        return;
+      if (targetId) {
+        const cachedOne = formsService.getCachedSingleForm(targetId);
+        if (cachedOne) {
+          setForms([cachedOne]);
+          setIsLoading(false);
+          return;
+        }
+      } else {
+        const cached = formsService.getCachedStudentForms(semester);
+        if (cached) {
+          setForms(cached);
+          setIsLoading(false);
+          return;
+        }
       }
     }
     if (forceRefresh) setIsRefreshing(true);
@@ -106,7 +126,7 @@ export const FormsPage: React.FC = () => {
     setLoadError(null);
 
     try {
-      const res = await formsService.fetchStudentForms(semester, forceRefresh);
+      const res = await formsService.fetchStudentForms(semester, forceRefresh, targetId);
       if (res.success && res.data) {
         setForms(res.data);
       } else {
@@ -121,8 +141,12 @@ export const FormsPage: React.FC = () => {
   };
 
   useEffect(() => {
-    void loadForms(false);
-  }, [semester]);
+    if (deepLinkFormId) {
+      void loadForms(false, deepLinkFormId);
+    } else {
+      void loadForms(false);
+    }
+  }, [semester, deepLinkFormId]);
 
   useEffect(() => {
     if (searchQuery.trim()) {
@@ -138,13 +162,22 @@ export const FormsPage: React.FC = () => {
     phone: user?.phone || '',
   });
 
-  const openForm = (form: PortalForm, syncUrl = true) => {
+  const openForm = (form: PortalForm, syncUrl = true, asResubmit = false) => {
     const initialAnswers: Record<string, string | string[]> = {};
     form.fields.forEach((f) => {
-      initialAnswers[f.id] = f.type === 'checkbox' ? [] : '';
+      if (asResubmit && form.previousAnswers && form.previousAnswers[f.id] !== undefined) {
+        initialAnswers[f.id] = form.previousAnswers[f.id];
+      } else {
+        initialAnswers[f.id] = f.type === 'checkbox' ? [] : '';
+      }
     });
-    setPrefilledValues(buildInitialPrefill());
+    const basePrefill = buildInitialPrefill();
+    if (asResubmit && !form.prefilledLocked && form.previousPrefilled) {
+      Object.assign(basePrefill, form.previousPrefilled);
+    }
+    setPrefilledValues(basePrefill);
     setAnswers(initialAnswers);
+    setIsResubmitting(asResubmit);
     setValidationError(null);
     setSubmittedSuccess(null);
     setDeepLinkNotice(null);
@@ -154,12 +187,28 @@ export const FormsPage: React.FC = () => {
       next.set('form', form.id);
       setSearchParams(next, { replace: true });
     }
-    activityService.trackItemOpen('Forms', `Opened form: ${form.title}`);
+    activityService.trackItemOpen('Forms', `${asResubmit ? 'Resubmitting' : 'Opened'} form: ${form.title}`);
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleOpenResubmit = async (form: PortalForm) => {
+    if (form.previousAnswers) {
+      openForm(form, true, true);
+      return;
+    }
+    setIsOpeningResubmit(true);
+    try {
+      const res = await formsService.fetchStudentForms(semester, true, form.id);
+      const fresh = res.success && res.data?.[0] ? res.data[0] : form;
+      openForm(fresh, true, true);
+    } finally {
+      setIsOpeningResubmit(false);
+    }
   };
 
   const closeActiveForm = () => {
     setActiveForm(null);
+    setIsResubmitting(false);
     setValidationError(null);
     setSubmittedSuccess(null);
     setDeepLinkNotice(null);
@@ -184,13 +233,13 @@ export const FormsPage: React.FC = () => {
 
     const target = forms.find((f) => f.id === deepLinkFormId);
     if (!target) {
-      // Cache may be stale if Admin just published the form — refresh once unless just fetched fresh
+      // Refresh single form once if not cached yet
       if (
         deepLinkRefreshedRef.current !== deepLinkFormId &&
-        !formsService.wasRecentlyFetched(semester, 10000)
+        !formsService.getCachedSingleForm(deepLinkFormId)
       ) {
         deepLinkRefreshedRef.current = deepLinkFormId;
-        void loadForms(true);
+        void loadForms(true, deepLinkFormId);
         return;
       }
       deepLinkHandledRef.current = deepLinkFormId;
@@ -204,11 +253,15 @@ export const FormsPage: React.FC = () => {
       setDeepLinkNotice(`"${target.title}" is currently closed and no longer accepting responses.`);
       return;
     }
+    if (target.alreadySubmitted && target.allowResubmit) {
+      openForm(target, false, true);
+      return;
+    }
     if (target.alreadySubmitted && !target.allowMultiple) {
       setDeepLinkNotice(`You have already submitted "${target.title}".`);
       return;
     }
-    openForm(target, false);
+    openForm(target, false, false);
   }, [deepLinkFormId, forms, isLoading, isRefreshing, loadError]);
 
   const isResolvingDeepLink =
@@ -313,19 +366,43 @@ export const FormsPage: React.FC = () => {
       const res = await formsService.submitFormResponse(
         activeForm.id,
         answers,
-        activeForm.prefilledLocked ? undefined : prefilledValues
+        activeForm.prefilledLocked ? undefined : prefilledValues,
+        isResubmitting
       );
       if (res.success) {
-        activityService.trackItemOpen('Forms', `Submitted form: ${activeForm.title}`);
+        const snapshotAnswers = { ...answers };
+        activityService.trackItemOpen(
+          'Forms',
+          `${res.updated ? 'Resubmitted' : 'Submitted'} form: ${activeForm.title}`
+        );
         setSubmittedSuccess({
           formTitle: activeForm.title,
           submittedAt: res.submittedAt,
           allowMultiple: activeForm.allowMultiple,
+          allowResubmit: Boolean(activeForm.allowResubmit),
+          updated: Boolean(res.updated),
         });
+        setActiveForm((prev) =>
+          prev
+            ? {
+                ...prev,
+                alreadySubmitted: true,
+                lastSubmittedAt: res.submittedAt || new Date().toISOString(),
+                previousAnswers: snapshotAnswers,
+                previousPrefilled: prev.prefilledLocked ? undefined : { ...prefilledValues },
+              }
+            : prev
+        );
         setForms((prev) =>
           prev.map((f) =>
             f.id === activeForm.id
-              ? { ...f, alreadySubmitted: true, lastSubmittedAt: res.submittedAt || new Date().toISOString() }
+              ? {
+                  ...f,
+                  alreadySubmitted: true,
+                  lastSubmittedAt: res.submittedAt || new Date().toISOString(),
+                  previousAnswers: snapshotAnswers,
+                  previousPrefilled: f.prefilledLocked ? undefined : { ...prefilledValues },
+                }
               : f
           )
         );
@@ -624,7 +701,7 @@ export const FormsPage: React.FC = () => {
                 <span className="hidden sm:inline">Refresh</span>
               </button>
             )}
-            <NotificationBell />
+            {!isStandalone && <NotificationBell />}
             <ThemeToggle />
           </div>
         </div>
@@ -666,25 +743,38 @@ export const FormsPage: React.FC = () => {
               </div>
               <div className="space-y-1.5">
                 <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white">
-                  Response Submitted
+                  {submittedSuccess.updated ? 'Response Updated' : 'Response Submitted'}
                 </h2>
                 <p className="text-sm text-slate-600 dark:text-slate-300">
-                  Your response for <strong>{submittedSuccess.formTitle}</strong> has been recorded successfully.
+                  {submittedSuccess.updated
+                    ? <>Your updated response for <strong>{submittedSuccess.formTitle}</strong> has been saved.</>
+                    : <>Your response for <strong>{submittedSuccess.formTitle}</strong> has been recorded successfully.</>}
                 </p>
               </div>
               <div className="flex items-center justify-center gap-2.5 flex-wrap pt-2">
+                {submittedSuccess.allowResubmit && (
+                  <Button variant="secondary" size="sm" onClick={() => openForm(activeForm, false, true)}>
+                    Edit &amp; Resubmit
+                  </Button>
+                )}
                 {submittedSuccess.allowMultiple && (
-                  <Button variant="secondary" size="sm" onClick={() => openForm(activeForm)}>
+                  <Button variant="secondary" size="sm" onClick={() => openForm(activeForm, false, false)}>
                     Submit Another Response
                   </Button>
                 )}
-                <Button variant="primary" size="sm" onClick={closeActiveForm}>
-                  Back to All Forms
+                <Button variant="primary" size="sm" onClick={() => (isStandalone ? navigate(ROUTES.DASHBOARD) : closeActiveForm())}>
+                  {isStandalone ? 'Go to Dashboard' : 'Back to All Forms'}
                 </Button>
               </div>
             </div>
           ) : (
             <form onSubmit={(e) => void handleSubmit(e)} className="max-w-2xl mx-auto space-y-4">
+              {isResubmitting && (
+                <div className="p-3 rounded-xl bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-800/40 text-[#6e3796] dark:text-[#D1A7FF] text-xs font-semibold flex items-center gap-2">
+                  <RefreshCw className="w-3.5 h-3.5 flex-shrink-0" />
+                  <span>You have already submitted this form. Submitting again will update your previous response.</span>
+                </div>
+              )}
               {/* Form Header Card */}
               <div className="rounded-2xl border border-slate-200 dark:border-[#282A3A] bg-white dark:bg-[#151621] overflow-hidden shadow-card dark:shadow-card-dark">
                 <div className="h-2 bg-gradient-to-r from-[#8048A8] via-[#9B5CC4] to-[#F59E51]" />
@@ -816,12 +906,12 @@ export const FormsPage: React.FC = () => {
                   {isSubmitting ? (
                     <>
                       <RefreshCw className="w-4 h-4 animate-spin" />
-                      <span>Submitting...</span>
+                      <span>{isResubmitting ? 'Updating...' : 'Submitting...'}</span>
                     </>
                   ) : (
                     <>
                       <Send className="w-4 h-4" />
-                      <span>Submit Form</span>
+                      <span>{isResubmitting ? 'Update Response' : 'Submit Form'}</span>
                     </>
                   )}
                 </button>
@@ -973,21 +1063,32 @@ export const FormsPage: React.FC = () => {
                         </div>
                       </div>
 
-                      <div className="pt-2 border-t border-slate-100 dark:border-[#1E1E2B]">
+                      <div className="pt-2 border-t border-slate-100 dark:border-[#1E1E2B] flex items-center gap-2 flex-wrap">
+                        {!closed && form.alreadySubmitted && form.allowResubmit && (
+                          <button
+                            type="button"
+                            disabled={isOpeningResubmit}
+                            onClick={() => void handleOpenResubmit(form)}
+                            className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl border border-[#8048A8]/50 bg-[#8048A8]/10 hover:bg-[#8048A8] text-[#8048A8] dark:text-[#D1A7FF] hover:text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-60"
+                          >
+                            <RefreshCw className={`w-3.5 h-3.5 ${isOpeningResubmit ? 'animate-spin' : ''}`} />
+                            <span>Resubmit</span>
+                          </button>
+                        )}
                         {canFill ? (
                           <button
                             type="button"
-                            onClick={() => openForm(form)}
+                            onClick={() => openForm(form, true, false)}
                             className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#8048A8] hover:bg-[#6e3796] text-white text-xs font-bold transition-colors cursor-pointer"
                           >
                             <span>{form.alreadySubmitted ? 'Submit Again' : 'Fill Form'}</span>
                             <ChevronRight className="w-3.5 h-3.5" />
                           </button>
-                        ) : (
+                        ) : !form.allowResubmit || closed ? (
                           <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-400 dark:text-slate-500">
                             {form.alreadySubmitted ? 'Already submitted' : 'No longer accepting responses'}
                           </span>
-                        )}
+                        ) : null}
                       </div>
                     </div>
                   );

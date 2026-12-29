@@ -37,6 +37,7 @@ export interface PortalForm {
   status: FormStatus;
   deadline?: string; // YYYY-MM-DD or YYYY-MM-DDTHH:mm
   allowMultiple: boolean;
+  allowResubmit?: boolean; // Disabled by default; allows updating existing submission in place
   prefilledFields: FormPrefillKey[];
   prefilledLocked: boolean;
   fields: FormField[];
@@ -49,6 +50,8 @@ export interface PortalForm {
   // Student-scoped metadata
   alreadySubmitted?: boolean;
   lastSubmittedAt?: string;
+  previousAnswers?: Record<string, string | string[]>;
+  previousPrefilled?: Partial<Record<string, string>>;
 }
 
 export interface FormResponseRow {

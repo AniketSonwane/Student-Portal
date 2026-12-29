@@ -101,6 +101,7 @@ export const AdminFormsModal: React.FC<AdminFormsModalProps> = ({
   const [status, setStatus] = useState<FormStatus>('OPEN');
   const [deadline, setDeadline] = useState('');
   const [allowMultiple, setAllowMultiple] = useState(false);
+  const [allowResubmit, setAllowResubmit] = useState(false);
   const [prefilledFields, setPrefilledFields] = useState<FormPrefillKey[]>(['name', 'email', 'usn']);
   const [prefilledLocked, setPrefilledLocked] = useState(true);
   const [fields, setFields] = useState<FormField[]>([makeField('text')]);
@@ -152,6 +153,7 @@ export const AdminFormsModal: React.FC<AdminFormsModalProps> = ({
     setStatus('OPEN');
     setDeadline('');
     setAllowMultiple(false);
+    setAllowResubmit(false);
     setPrefilledFields(['name', 'email', 'usn']);
     setPrefilledLocked(true);
     setFields([makeField('text')]);
@@ -170,6 +172,7 @@ export const AdminFormsModal: React.FC<AdminFormsModalProps> = ({
     setStatus(form.status);
     setDeadline(form.deadline || '');
     setAllowMultiple(Boolean(form.allowMultiple));
+    setAllowResubmit(Boolean(form.allowResubmit));
     setPrefilledFields(
       Array.isArray(form.prefilledFields) ? [...form.prefilledFields] : ['name', 'email', 'usn']
     );
@@ -339,6 +342,7 @@ export const AdminFormsModal: React.FC<AdminFormsModalProps> = ({
         status,
         deadline: deadline.trim(),
         allowMultiple,
+        allowResubmit,
         prefilledFields,
         prefilledLocked,
         fields: cleanFields,
@@ -926,6 +930,24 @@ export const AdminFormsModal: React.FC<AdminFormsModalProps> = ({
                       <span>Allow multiple responses</span>
                     </label>
                   </div>
+                </div>
+
+                {/* Resubmit / Edit Option (Disabled by default) */}
+                <div className="flex items-center justify-between gap-2 flex-wrap pt-0.5">
+                  <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-200 dark:border-[#2A2A36] bg-white dark:bg-[#1A1A24] text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={allowResubmit}
+                      onChange={(e) => setAllowResubmit(e.target.checked)}
+                      className="w-3.5 h-3.5 accent-[#8048A8]"
+                    />
+                    <span>Allow students to resubmit / update response</span>
+                  </label>
+                  <span className="text-[11px] text-slate-400">
+                    {allowResubmit
+                      ? 'Enabled: students can edit & overwrite their previous answer'
+                      : 'Disabled: each student can submit only once'}
+                  </span>
                 </div>
 
                 {/* Target Semesters */}

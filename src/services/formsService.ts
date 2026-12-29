@@ -10,7 +10,8 @@ import {
 const CACHE_TTL_MS = 60 * 1000;
 let studentFormsCache: { semester: number; data: PortalForm[]; ts: number } | null = null;
 let adminFormsCache: { data: PortalForm[]; ts: number } | null = null;
-let studentFormsInFlight: { semester: number; promise: Promise<FormsListResponse> } | null = null;
+let studentFormsInFlight: { key: string; promise: Promise<FormsListResponse> } | null = null;
+const singleFormCache = new Map<string, { form: PortalForm; ts: number }>();
 
 const ENDPOINT = '/api/admin-proxy';
 
@@ -19,6 +20,7 @@ export const formsService = {
     studentFormsCache = null;
     adminFormsCache = null;
     studentFormsInFlight = null;
+    singleFormCache.clear();
   },
 
   wasRecentlyFetched(semester: number, windowMs: number = 10000): boolean {
@@ -27,6 +29,12 @@ export const formsService = {
         studentFormsCache.semester === semester &&
         Date.now() - studentFormsCache.ts < windowMs
     );
+  },
+
+  getCachedSingleForm(formId: string): PortalForm | null {
+    const entry = singleFormCache.get(formId);
+    if (entry && Date.now() - entry.ts < 30 * 1000) return entry.form;
+    return null;
   },
 
   getCachedStudentForms(semester: number): PortalForm[] | null {
@@ -46,24 +54,38 @@ export const formsService = {
 
   async fetchStudentForms(
     semester: number,
-    forceRefresh: boolean = false
+    forceRefresh: boolean = false,
+    formId?: string
   ): Promise<FormsListResponse> {
+    const cleanFormId = (formId || '').trim();
+    const key = cleanFormId ? `one:${semester}:${cleanFormId}` : `all:${semester}`;
+
     if (!forceRefresh) {
-      const cached = this.getCachedStudentForms(semester);
-      if (cached) return { success: true, data: cached };
-      if (studentFormsInFlight && studentFormsInFlight.semester === semester) {
+      if (cleanFormId) {
+        const cachedOne = this.getCachedSingleForm(cleanFormId);
+        if (cachedOne) return { success: true, data: [cachedOne] };
+      } else {
+        const cached = this.getCachedStudentForms(semester);
+        if (cached) return { success: true, data: cached };
+      }
+      if (studentFormsInFlight && studentFormsInFlight.key === key) {
         return studentFormsInFlight.promise;
       }
     }
 
     const promise: Promise<FormsListResponse> = (async (): Promise<FormsListResponse> => {
       try {
-        const url = `${ENDPOINT}?action=GET_FORMS&semester=${encodeURIComponent(String(semester))}&spreadsheetId=${encodeURIComponent(ADMIN_SPREADSHEET_ID)}&_cb=${Date.now()}`;
+        const formParam = cleanFormId ? `&formId=${encodeURIComponent(cleanFormId)}` : '';
+        const url = `${ENDPOINT}?action=GET_FORMS&semester=${encodeURIComponent(String(semester))}${formParam}&spreadsheetId=${encodeURIComponent(ADMIN_SPREADSHEET_ID)}&_cb=${Date.now()}`;
         const res = await fetch(url, { cache: 'no-store' });
         const json = await res.json();
         if (json?.success && Array.isArray(json.forms)) {
           const list = json.forms as PortalForm[];
-          studentFormsCache = { semester, data: list, ts: Date.now() };
+          if (cleanFormId) {
+            if (list[0]) singleFormCache.set(cleanFormId, { form: list[0], ts: Date.now() });
+          } else {
+            studentFormsCache = { semester, data: list, ts: Date.now() };
+          }
           return { success: true, data: list };
         }
         return { success: false, data: [], error: json?.error || 'Could not load forms.' };
@@ -72,7 +94,7 @@ export const formsService = {
       }
     })();
 
-    studentFormsInFlight = { semester, promise };
+    studentFormsInFlight = { key, promise };
     promise.finally(() => {
       if (studentFormsInFlight?.promise === promise) {
         studentFormsInFlight = null;
@@ -84,8 +106,9 @@ export const formsService = {
   async submitFormResponse(
     formId: string,
     answers: Record<string, string | string[]>,
-    prefilled?: Partial<Record<string, string>>
-  ): Promise<{ success: boolean; submittedAt?: string; error?: string }> {
+    prefilled?: Partial<Record<string, string>>,
+    resubmit: boolean = false
+  ): Promise<{ success: boolean; submittedAt?: string; updated?: boolean; error?: string }> {
     try {
       const res = await fetch(ENDPOINT, {
         method: 'POST',
@@ -95,12 +118,13 @@ export const formsService = {
           formId,
           answers,
           prefilled: prefilled || {},
+          resubmit,
         }),
       });
       const json = await res.json();
       if (json?.success) {
         this.clearCache();
-        return { success: true, submittedAt: json.submittedAt };
+        return { success: true, submittedAt: json.submittedAt, updated: Boolean(json.updated) };
       }
       return { success: false, error: json?.error || 'Submission failed. Please try again.' };
     } catch (err: any) {

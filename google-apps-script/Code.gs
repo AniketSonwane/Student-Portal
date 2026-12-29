@@ -825,7 +825,8 @@ function portalRead_(e) {
     if (action === "GET_FORMS") {
       var frmSem = Number((e && e.parameter && e.parameter.semester) || 0) || 0;
       var frmUsn = (e && e.parameter && e.parameter.usn) || "";
-      return jsonResponse(getFormsFromSheet(customId, frmSem, frmUsn, false));
+      var frmTargetId = (e && e.parameter && e.parameter.formId) || "";
+      return jsonResponse(getFormsFromSheet(customId, frmSem, frmUsn, false, frmTargetId));
     }
 
     if (action === "GET_FORMS_ADMIN") {
@@ -6046,7 +6047,8 @@ function getFormsRegistrySheet_(ss, createIfMissing) {
       "Response Count",
       "Created At",
       "Updated At",
-      "Created By"
+      "Created By",
+      "Allow Resubmit"
     ];
     sheet.getRange(1, 1, 1, header.length).setValues([header]);
     try {
@@ -6098,6 +6100,7 @@ function parseFormRow_(row, includeSheetMeta) {
     status: status,
     deadline: String(row[5] || "").trim(),
     allowMultiple: String(row[6] || "").toUpperCase() === "TRUE",
+    allowResubmit: String(row[16] || "FALSE").toUpperCase() === "TRUE",
     prefilledFields: prefilled,
     prefilledLocked: String(row[8] || "TRUE").toUpperCase() !== "FALSE",
     fields: fields,
@@ -6304,6 +6307,7 @@ function createFormSpreadsheetInDrive_(form, folderId) {
     dataSheet.setColumnWidth(3, 190);
     dataSheet.setColumnWidth(4, 230);
     dataSheet.setColumnWidth(5, 90);
+    dataSheet.getRange("A2:A").setNumberFormat("yyyy-mm-dd hh:mm:ss");
   } catch (e) {}
 
   // Tab 2: Analysis
@@ -6313,7 +6317,7 @@ function createFormSpreadsheetInDrive_(form, folderId) {
   return { sheetId: ssId, sheetUrl: newSS.getUrl() };
 }
 
-function getFormsFromSheet(customId, semester, usn, isAdmin) {
+function getFormsFromSheet(customId, semester, usn, isAdmin, targetFormId) {
   var ss = getAdminSpreadsheet(customId);
   if (!ss) return { success: false, forms: [], error: "Could not open Admin spreadsheet" };
   var sheet = getFormsRegistrySheet_(ss, false);
@@ -6321,7 +6325,9 @@ function getFormsFromSheet(customId, semester, usn, isAdmin) {
     return { success: true, forms: [] };
   }
 
+  var cleanTargetId = String(targetFormId || "").trim();
   var submittedMap = {};
+  var submittedRowMap = {};
   var cleanUsn = String(usn || "").trim().toUpperCase();
   if (!isAdmin && cleanUsn) {
     var subSheet = getFormSubmissionsIndexSheet_(ss, false);
@@ -6332,6 +6338,7 @@ function getFormsFromSheet(customId, semester, usn, isAdmin) {
         var rUsn = String(subRows[si][1] || "").trim().toUpperCase();
         if (rUsn === cleanUsn && rFormId) {
           submittedMap[rFormId] = String(subRows[si][2] || "");
+          submittedRowMap[rFormId] = Number(subRows[si][3] || 0) || 0;
         }
       }
     }
@@ -6340,15 +6347,62 @@ function getFormsFromSheet(customId, semester, usn, isAdmin) {
   var rows = sheet.getDataRange().getValues();
   var forms = [];
   for (var i = 1; i < rows.length; i++) {
-    var parsed = parseFormRow_(rows[i], !!isAdmin);
+    if (cleanTargetId && String(rows[i][0] || "").trim() !== cleanTargetId) continue;
+    var parsed = parseFormRow_(rows[i], !!isAdmin || (Boolean(cleanTargetId) && !isAdmin));
     if (!parsed) continue;
+    var internalSheetId = parsed.sheetId || "";
     if (!isAdmin) {
+      delete parsed.sheetId;
+      delete parsed.sheetUrl;
       if (parsed.status === "DRAFT") continue;
       if (semester && !formMatchesSemester_(parsed.targetSemester, semester)) continue;
       parsed.alreadySubmitted = Boolean(submittedMap[parsed.id]);
       if (submittedMap[parsed.id]) parsed.lastSubmittedAt = submittedMap[parsed.id];
+
+      // For a direct form link with resubmit enabled, attach ONLY this student's own previous row
+      if (cleanTargetId && parsed.allowResubmit && parsed.alreadySubmitted && internalSheetId && submittedRowMap[parsed.id] >= 2) {
+        try {
+          var fss = SpreadsheetApp.openById(internalSheetId);
+          var dTab = fss.getSheetByName("Whole Data") || fss.getSheets()[0];
+          var lastCol = dTab.getLastColumn();
+          var targetRowNum = submittedRowMap[parsed.id];
+          if (lastCol > 0 && targetRowNum <= dTab.getLastRow()) {
+            var hdrs = dTab.getRange(1, 1, 1, lastCol).getDisplayValues()[0];
+            var prevVals = dTab.getRange(targetRowNum, 1, 1, lastCol).getDisplayValues()[0];
+            if (String(prevVals[1] || "").trim().toUpperCase() === cleanUsn) {
+              var hasPhone = Array.isArray(parsed.prefilledFields) && parsed.prefilledFields.indexOf("phone") !== -1;
+              var baseCount = 5 + (hasPhone ? 1 : 0);
+              var prevAns = {};
+              var flds = Array.isArray(parsed.fields) ? parsed.fields : [];
+              for (var fi = 0; fi < flds.length; fi++) {
+                var fld = flds[fi];
+                var colIdx = hdrs.findIndex(function (h) {
+                  return String(h || "").trim().toLowerCase() === String(fld.label || "").trim().toLowerCase();
+                });
+                if (colIdx === -1) colIdx = baseCount + fi;
+                var rawVal = String(prevVals[colIdx] || "");
+                prevAns[fld.id] = fld.type === "checkbox"
+                  ? (rawVal ? rawVal.split(",").map(function (x) { return x.trim(); }).filter(Boolean) : [])
+                  : rawVal;
+              }
+              parsed.previousAnswers = prevAns;
+              if (!parsed.prefilledLocked) {
+                parsed.previousPrefilled = {
+                  name: String(prevVals[2] || ""),
+                  email: String(prevVals[3] || ""),
+                  semester: String(prevVals[4] || ""),
+                  ...(hasPhone ? { phone: String(prevVals[5] || "") } : {})
+                };
+              }
+            }
+          }
+        } catch (prevErr) {
+          Logger.log("Could not load previous submission: " + prevErr);
+        }
+      }
     }
     forms.push(parsed);
+    if (cleanTargetId) break;
   }
   forms.reverse();
   return { success: true, forms: forms };
@@ -6376,6 +6430,7 @@ function saveFormDefinition(customId, rawForm, folderId) {
       status: (rawForm.status === "CLOSED" || rawForm.status === "DRAFT") ? rawForm.status : "OPEN",
       deadline: String(rawForm.deadline || "").trim(),
       allowMultiple: Boolean(rawForm.allowMultiple),
+      allowResubmit: Boolean(rawForm.allowResubmit),
       prefilledFields: Array.isArray(rawForm.prefilledFields) ? rawForm.prefilledFields : ["name", "email", "usn"],
       prefilledLocked: rawForm.prefilledLocked !== false,
       fields: Array.isArray(rawForm.fields) ? rawForm.fields : [],
@@ -6439,7 +6494,10 @@ function saveFormDefinition(customId, rawForm, folderId) {
         sheetUrl = createdNew.sheetUrl;
       }
 
-      sheet.getRange(existingRowIdx, 1, 1, 16).setValues([[
+      if (sheet.getLastColumn() < 17) {
+        sheet.getRange(1, 17).setValue("Allow Resubmit");
+      }
+      sheet.getRange(existingRowIdx, 1, 1, 17).setValues([[
         form.id,
         form.title,
         form.description,
@@ -6455,12 +6513,16 @@ function saveFormDefinition(customId, rawForm, folderId) {
         responseCount,
         createdAt,
         nowIso,
-        form.createdBy
+        form.createdBy,
+        form.allowResubmit ? "TRUE" : "FALSE"
       ]]);
     } else {
       var created = createFormSpreadsheetInDrive_(form, folderId);
       sheetId = created.sheetId;
       sheetUrl = created.sheetUrl;
+      if (sheet.getLastColumn() < 17) {
+        sheet.getRange(1, 17).setValue("Allow Resubmit");
+      }
       sheet.appendRow([
         form.id,
         form.title,
@@ -6477,7 +6539,8 @@ function saveFormDefinition(customId, rawForm, folderId) {
         0,
         createdAt,
         nowIso,
-        form.createdBy
+        form.createdBy,
+        form.allowResubmit ? "TRUE" : "FALSE"
       ]);
     }
 
@@ -6492,6 +6555,7 @@ function saveFormDefinition(customId, rawForm, folderId) {
         status: form.status,
         deadline: form.deadline,
         allowMultiple: form.allowMultiple,
+        allowResubmit: form.allowResubmit,
         prefilledFields: form.prefilledFields,
         prefilledLocked: form.prefilledLocked,
         fields: form.fields,
@@ -6628,28 +6692,56 @@ function submitFormResponse(customId, payload) {
       if (payload.prefilled.semester) semester = String(payload.prefilled.semester).trim();
     }
 
+    var isResubmitReq = Boolean(payload.resubmit);
     var subSheet = getFormSubmissionsIndexSheet_(ss, true);
-    if (!form.allowMultiple && usn && subSheet.getLastRow() > 1) {
+    var existingSubRowIdx = -1;
+    var existingDataRowNum = 0;
+    if (usn && subSheet.getLastRow() > 1) {
       var subRows = subSheet.getDataRange().getValues();
-      for (var si = 1; si < subRows.length; si++) {
+      for (var si = subRows.length - 1; si >= 1; si--) {
         if (String(subRows[si][0] || "").trim() === formId && String(subRows[si][1] || "").trim().toUpperCase() === usn) {
-          return { success: false, code: "ALREADY_SUBMITTED", error: "You have already submitted this form." };
+          existingSubRowIdx = si + 1;
+          existingDataRowNum = Number(subRows[si][3] || 0) || 0;
+          break;
         }
+      }
+    }
+
+    var shouldUpdateInPlace = false;
+    if (existingSubRowIdx > 0) {
+      if (isResubmitReq && form.allowResubmit) {
+        shouldUpdateInPlace = true;
+      } else if (!form.allowMultiple) {
+        return {
+          success: false,
+          code: "ALREADY_SUBMITTED",
+          error: form.allowResubmit
+            ? "You have already submitted this form. Use the Resubmit option to update your response."
+            : "You have already submitted this form."
+        };
       }
     }
 
     var formSS = SpreadsheetApp.openById(form.sheetId);
     var dataTab = formSS.getSheetByName("Whole Data") || formSS.getSheets()[0];
-    var headers = dataTab.getLastColumn() > 0
-      ? dataTab.getRange(1, 1, 1, dataTab.getLastColumn()).getDisplayValues()[0]
+    var lastCol = dataTab.getLastColumn();
+    var lastDataRow = dataTab.getLastRow();
+    var headers = lastCol > 0
+      ? dataTab.getRange(1, 1, 1, lastCol).getDisplayValues()[0]
       : getExpectedFormHeaders_(form);
 
-    // Double-check duplicate in Whole Data as well when multiple responses disallowed
-    if (!form.allowMultiple && usn && dataTab.getLastRow() > 1) {
-      var usnColValues = dataTab.getRange(2, 2, dataTab.getLastRow() - 1, 1).getDisplayValues();
-      for (var ui = 0; ui < usnColValues.length; ui++) {
+    // Fallback scan only when FormSubmissions index is empty/brand-new
+    if (existingSubRowIdx === -1 && !form.allowMultiple && usn && lastDataRow > 1) {
+      var usnColValues = dataTab.getRange(2, 2, lastDataRow - 1, 1).getDisplayValues();
+      for (var ui = usnColValues.length - 1; ui >= 0; ui--) {
         if (String(usnColValues[ui][0] || "").trim().toUpperCase() === usn) {
-          return { success: false, code: "ALREADY_SUBMITTED", error: "You have already submitted this form." };
+          if (isResubmitReq && form.allowResubmit) {
+            existingDataRowNum = ui + 2;
+            shouldUpdateInPlace = true;
+          } else {
+            return { success: false, code: "ALREADY_SUBMITTED", error: "You have already submitted this form." };
+          }
+          break;
         }
       }
     }
@@ -6691,19 +6783,36 @@ function submitFormResponse(customId, payload) {
       }
     }
 
-    dataTab.appendRow(newRow);
-    var appendedRowNum = dataTab.getLastRow();
-    try {
-      dataTab.getRange(appendedRowNum, 1).setNumberFormat("yyyy-mm-dd hh:mm:ss");
-    } catch (e) {}
+    var nextCount = Number(form.responseCount) || 0;
+    var updatedExisting = false;
 
-    subSheet.appendRow([formId, usn, nowIso, appendedRowNum]);
-    var nextCount = Math.max(appendedRowNum - 1, (Number(form.responseCount) || 0) + 1);
-    sheet.getRange(rowIdx, 13).setValue(nextCount);
-    sheet.getRange(rowIdx, 15).setValue(nowIso);
+    if (shouldUpdateInPlace && existingDataRowNum >= 2 && existingDataRowNum <= lastDataRow) {
+      var existingUsnCheck = String(dataTab.getRange(existingDataRowNum, 2).getDisplayValue() || "").trim().toUpperCase();
+      if (existingUsnCheck === usn) {
+        dataTab.getRange(existingDataRowNum, 1, 1, newRow.length).setValues([newRow]);
+        if (existingSubRowIdx > 0) {
+          subSheet.getRange(existingSubRowIdx, 3).setValue(nowIso);
+        }
+        updatedExisting = true;
+      }
+    }
+
+    if (!updatedExisting) {
+      var nextRowNum = Math.max(2, lastDataRow + 1);
+      dataTab.getRange(nextRowNum, 1, 1, newRow.length).setValues([newRow]);
+      subSheet.appendRow([formId, usn, nowIso, nextRowNum]);
+      nextCount = Math.max(nextRowNum - 1, nextCount + 1);
+      sheet.getRange(rowIdx, 13).setValue(nextCount);
+    }
 
     SpreadsheetApp.flush();
-    return { success: true, formId: formId, submittedAt: nowIso, responseCount: nextCount };
+    return {
+      success: true,
+      formId: formId,
+      submittedAt: nowIso,
+      responseCount: nextCount,
+      updated: updatedExisting
+    };
   } catch (err) {
     return { success: false, error: err.toString() };
   } finally {

@@ -47,7 +47,10 @@ export function studentAction(input:Payload, student:Student, method:string) {
     requireAccess(Number.isInteger(semester) && semester >= 1 && semester <= 8);
     const study = action === 'GET_STUDY_MATERIAL';
     const folderId = env('GOOGLE_DRIVE_'+(study?'STUDY_':'')+'SEM'+semester+'_FOLDER_ID');
-    return {...base,spreadsheetId:sheet(source),semester,folderId,rootFolderId:env('GOOGLE_DRIVE_SEMESTER_ROOT_FOLDER_ID')};
+    const extra = action === 'GET_FORMS' && typeof input.formId === 'string' && input.formId.trim()
+      ? { formId: input.formId.trim().slice(0, 120) }
+      : {};
+    return {...base,spreadsheetId:sheet(source),semester,folderId,rootFolderId:env('GOOGLE_DRIVE_SEMESTER_ROOT_FOLDER_ID'),...extra};
   }
   if (action === 'ADD_ACTIVITY_LOGS') {
     requireAccess(normalized(input.usn) === normalized(student.usn) && Array.isArray(input.events));
@@ -65,6 +68,7 @@ export function studentAction(input:Payload, student:Student, method:string) {
       formId: input.formId,
       answers: input.answers,
       prefilled: input.prefilled && typeof input.prefilled === 'object' ? input.prefilled : {},
+      resubmit: input.resubmit === true,
       student: {
         usn: student.usn,
         name: student.name,

@@ -129,6 +129,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const isInspecting = localStorage.getItem('student_portal_admin_inspecting') === 'true';
       const isAdmin = adminSheetService.isAdminAuthenticated();
       const onAdminRoute = typeof window !== 'undefined' && window.location.pathname === ROUTES.ADMIN;
+      const onStandaloneForm =
+        typeof window !== 'undefined' &&
+        window.location.pathname === ROUTES.FORMS &&
+        new URLSearchParams(window.location.search).has('form');
       const activeStudent = authService.getCurrentStudent();
       const shouldCheckBlocked = Boolean(activeStudent && !isInspecting && !onAdminRoute);
 
@@ -136,7 +140,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         adminSheetService.fetchLiveSettings(force),
         shouldCheckBlocked ? adminSheetService.fetchBlockedUsers(force) : Promise.resolve(null),
         adminSheetService.fetchPortalSections(force),
-        activeStudent && !onAdminRoute ? notificationService.fetchNotifications(false) : Promise.resolve(null),
+        activeStudent && !onAdminRoute && !onStandaloneForm
+          ? notificationService.fetchNotifications(false)
+          : Promise.resolve(null),
       ]);
       setIsPortalLocked(settings.is_locked);
       setLockReason(settings.lock_reason || null);
@@ -149,6 +155,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         activeStudent &&
         !isInspecting &&
         !onAdminRoute &&
+        !onStandaloneForm &&
         typeof settings.current_semester === 'number' &&
         settings.current_semester >= 1 &&
         settings.current_semester <= 8 &&
@@ -410,11 +417,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           (typeof window !== 'undefined' && window.location.pathname === ROUTES.FORMS) ||
           Boolean(pendingRedirect && pendingRedirect.startsWith(ROUTES.FORMS));
         if (isFormsDeepLink) {
-          // Prioritize loading the student's form ahead of dashboard & notification calls
-          void formsService.fetchStudentForms(result.data.student.current_semester || 3, true);
-          setTimeout(() => {
-            void notificationService.fetchNotifications(true);
-          }, 3000);
+          // Prioritize loading ONLY the requested form ahead of dashboard & notification calls
+          let targetFormId: string | undefined;
+          try {
+            const targetUrl = pendingRedirect || (window.location.pathname + window.location.search);
+            const q = targetUrl.includes('?') ? targetUrl.split('?')[1] : '';
+            targetFormId = new URLSearchParams(q).get('form') || undefined;
+          } catch {}
+          void formsService.fetchStudentForms(result.data.student.current_semester || 3, true, targetFormId);
         } else {
           prefetchStudentPortalData(result.data.student);
           void notificationService.fetchNotifications(true);
